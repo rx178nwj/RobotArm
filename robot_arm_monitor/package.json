@@ -2,7 +2,7 @@
   "name": "robot-arm-monitor",
   "version": "0.1.0",
   "private": true,
-  "description": "RobotArm2 bridge monitoring desktop application",
+  "description": "RobotArm2 CAN (StepperMotorDriver-Node) monitoring desktop application",
   "author": "RobotArm2 Project",
   "main": "dist/main/main.js",
   "scripts": {
@@ -11,22 +11,21 @@
     "start": "npm run build && electron .",
     "dev": "npm run build && electron .",
     "dist": "npm run build && electron-builder",
-    "test:phase2": "npm run build && set ELECTRON_RUN_AS_NODE=&& electron test/phase2-smoke.cjs",
-    "test:phase3": "npm run build && node test/phase3-smoke.cjs",
-    "test:phase4": "npm run build && node test/phase4-smoke.cjs",
-    "test:phase7": "npm run build && node test/phase7-smoke.cjs",
-    "test:phase8": "npm run build && node test/phase8-smoke.cjs",
-    "test:phase9": "npm run build && node test/phase9-smoke.cjs",
-    "test:phase11": "npm run build && node test/phase11-smoke.cjs"
+    "mock": "node test/mock-control-app-server.js",
+    "test": "npm run build && node --test test/can-monitor.test.cjs test/dh-lab.test.cjs",
+    "test:ui": "npm run build && set ELECTRON_RUN_AS_NODE=&& electron test/can-monitor-ui.cjs",
+    "test:dh-lab": "npm run build && node --test test/dh-lab.test.cjs",
+    "test:dh-lab-ui": "npm run build && set ELECTRON_RUN_AS_NODE=&& electron test/dh-lab-ui.cjs",
+    "test:dh-sim-ui": "npm run build && set ELECTRON_RUN_AS_NODE=&& electron test/dh-sim-ui.cjs"
   },
   "dependencies": {
-    "@serialport/parser-readline": "^13.0.0",
     "electron-store": "8.2.0",
-    "serialport": "^13.0.0",
+    "three": "^0.170.0",
     "uplot": "^1.6.32"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
+    "@types/three": "^0.170.0",
     "electron": "^43.2.0",
     "electron-builder": "^26.15.3",
     "typescript": "^5.8.3"
@@ -42,15 +41,13 @@
     },
     "files": [
       "dist/**/*",
+      "config/**/*",
       "node_modules/**/*",
       "package.json",
       "!**/*.map",
       "!**/*.ts",
       "!**/test{,s}/**/*",
       "!**/docs/**/*"
-    ],
-    "asarUnpack": [
-      "node_modules/@serialport/bindings-cpp/**/*"
     ],
     "win": {
       "executableName": "RobotArmMonitor",

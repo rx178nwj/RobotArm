@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "robotName": "6-axis-dh-arm",
+  "angleUnit": "deg",
+  "dhConvention": "standard",
+  "jointIndexBase": 0,
+  "commandOutputEnabled": false,
+  "axes": [
+    { "id": "J0", "enabled": true, "qDeg": 0, "dh": { "dMm": 100, "aMm": 0, "alphaDeg": 90, "thetaFixedDeg": 0 }, "joint": { "zeroDeg": 0, "minDeg": -120, "maxDeg": 120 }, "motor": { "zeroDeg": 0, "direction": 1, "gearRatio": 1, "minDeg": -120, "maxDeg": 120 }, "control": { "type": "piecewise-linear", "unit": "us", "integerOutput": true, "outOfRange": "clamp", "min": 500, "max": 2500, "calibrationPoints": [{ "motorDeg": -120, "control": 500 }, { "motorDeg": 0, "control": 1500 }, { "motorDeg": 120, "control": 2500 }] } },
+    { "id": "J1", "enabled": true, "qDeg": 0, "dh": { "dMm": 0, "aMm": 200, "alphaDeg": 0, "thetaFixedDeg": 0 }, "joint": { "zeroDeg": 0, "minDeg": -120, "maxDeg": 120 }, "motor": { "zeroDeg": 0, "direction": 1, "gearRatio": 1, "minDeg": -120, "maxDeg": 120 }, "control": { "type": "piecewise-linear", "unit": "us", "integerOutput": true, "outOfRange": "clamp", "min": 500, "max": 2500, "calibrationPoints": [{ "motorDeg": -120, "control": 500 }, { "motorDeg": 0, "control": 1500 }, { "motorDeg": 120, "control": 2500 }] } },
+    { "id": "J2", "enabled": true, "qDeg": 0, "dh": { "dMm": 0, "aMm": 150, "alphaDeg": 0, "thetaFixedDeg": 0 }, "joint": { "zeroDeg": 0, "minDeg": -120, "maxDeg": 120 }, "motor": { "zeroDeg": 0, "direction": 1, "gearRatio": 1, "minDeg": -120, "maxDeg": 120 }, "control": { "type": "piecewise-linear", "unit": "us", "integerOutput": true, "outOfRange": "clamp", "min": 500, "max": 2500, "calibrationPoints": [{ "motorDeg": -120, "control": 500 }, { "motorDeg": 0, "control": 1500 }, { "motorDeg": 120, "control": 2500 }] } },
+    { "id": "J3", "enabled": true, "qDeg": 0, "dh": { "dMm": 0, "aMm": 0, "alphaDeg": 90, "thetaFixedDeg": 0 }, "joint": { "zeroDeg": 0, "minDeg": -120, "maxDeg": 120 }, "motor": { "zeroDeg": 0, "direction": 1, "gearRatio": 1, "minDeg": -120, "maxDeg": 120 }, "control": { "type": "piecewise-linear", "unit": "us", "integerOutput": true, "outOfRange": "clamp", "min": 500, "max": 2500, "calibrationPoints": [{ "motorDeg": -120, "control": 500 }, { "motorDeg": 0, "control": 1500 }, { "motorDeg": 120, "control": 2500 }] } },
+    { "id": "J4", "enabled": true, "qDeg": 0, "dh": { "dMm": 0, "aMm": 0, "alphaDeg": -90, "thetaFixedDeg": 0 }, "joint": { "zeroDeg": 0, "minDeg": -120, "maxDeg": 120 }, "motor": { "zeroDeg": 0, "direction": 1, "gearRatio": 1, "minDeg": -120, "maxDeg": 120 }, "control": { "type": "piecewise-linear", "unit": "us", "integerOutput": true, "outOfRange": "clamp", "min": 500, "max": 2500, "calibrationPoints": [{ "motorDeg": -120, "control": 500 }, { "motorDeg": 0, "control": 1500 }, { "motorDeg": 120, "control": 2500 }] } },
+    { "id": "J5", "enabled": true, "qDeg": 0, "dh": { "dMm": 50, "aMm": 0, "alphaDeg": 0, "thetaFixedDeg": 0 }, "joint": { "zeroDeg": 0, "minDeg": -120, "maxDeg": 120 }, "motor": { "zeroDeg": 0, "direction": 1, "gearRatio": 1, "minDeg": -120, "maxDeg": 120 }, "control": { "type": "piecewise-linear", "unit": "us", "integerOutput": true, "outOfRange": "clamp", "min": 500, "max": 2500, "calibrationPoints": [{ "motorDeg": -120, "control": 500 }, { "motorDeg": 0, "control": 1500 }, { "motorDeg": 120, "control": 2500 }] } }
+  ]
+}

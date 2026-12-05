@@ -9,403 +9,288 @@
 </head>
 <body>
   <header>
-    <div>
-      <p class="eyebrow">ROBOTARM2 · PHASE 9</p>
-      <h1>Robot arm connection monitor</h1>
-      <p class="description">multi_i2c_bridge (USB) / SteppingMotorDriver (USB・制御アプリ経由) 読み取りモニタ</p>
+    <div class="brand">
+      <p class="eyebrow">ROBOTARM2 · CAN</p>
+      <h1>Robot Arm Monitor</h1>
     </div>
-    <div class="header-actions">
-      <div id="global-control-warning" class="global-control-warning">制御アプリ未接続 · ESTOP使用不可</div>
-      <button id="control-estop" class="estop" disabled>全停止（ESTOP）</button>
-      <button id="refresh">ポートを再読込</button>
+    <div class="conn-strip" aria-label="接続状態">
+      <span class="conn" id="conn-pipe"><i></i>制御アプリ <b>—</b></span>
+      <span class="conn" id="conn-adapter"><i></i>USB-CAN <b>—</b></span>
+      <span class="conn" id="conn-nodes"><i></i>ノード <b>—</b></span>
+    </div>
+    <div class="estop-box">
+      <button id="estop" class="estop" disabled>全停止 ESTOP</button>
+      <small id="estop-result">制御アプリ未接続のため使用不可</small>
     </div>
   </header>
 
   <main>
     <nav class="app-tabs" role="tablist" aria-label="表示タブ切替">
-      <button data-app-tab="connection" class="active">ポート接続</button>
-      <button data-app-tab="motor">Motor単体動作確認・検証</button>
-      <button data-app-tab="monitor">ロボット制御モニタ</button>
-      <button data-app-tab="threshold">フォルト閾値調整</button>
+      <button data-app-tab="monitor" class="active">モニタ</button>
+      <button data-app-tab="detail">軸詳細・操作</button>
+      <button data-app-tab="verify">関節検証</button>
+      <button data-app-tab="compare">トレンド比較</button>
       <button data-app-tab="settings">設定</button>
+      <button data-app-tab="dh-lab">DH Robot Lab</button>
     </nav>
 
-    <div id="tab-connection" class="app-tab-panel">
-    <section class="panel">
-      <div class="panel-title">
-        <h2>シリアルポート</h2>
-        <span id="port-count" class="badge">0</span>
-      </div>
-      <div id="ports" class="ports"><p class="empty">ポートを検索しています…</p></div>
-      <div class="manual">
-        <input id="manual-port" placeholder="COM3">
-        <button id="manual-connect">手動ポートへ接続</button>
-      </div>
-      <p id="message" class="message" aria-live="polite"></p>
-    </section>
-
-    <section class="panel device-panel">
-      <div class="panel-title">
-        <h2>接続中の基板</h2>
-        <span id="state" class="state disconnected">未接続</span>
-      </div>
-      <div id="devices" class="device-tabs" role="tablist" aria-label="接続中の基板">
-        <p class="empty">接続中の基板はありません。</p>
-      </div>
-      <div id="device-tab-panel" class="device-tab-panel" role="tabpanel">
-        <div id="identity" class="identity"><span>Board ID</span><strong>—</strong></div>
-        <div id="status" class="status-grid">
-          <div><span>Port</span><strong>—</strong></div>
-          <div><span>Protocol</span><strong>—</strong></div>
-          <div><span>Samples</span><strong>—</strong></div>
-          <div><span>Uptime</span><strong>—</strong></div>
-        </div>
-        <button id="disconnect" class="danger" disabled>切断</button>
-      </div>
-    </section>
-
-    <section class="panel log-panel">
-      <div class="panel-title">
-        <h2>送受信ログ</h2>
-        <div class="log-title-actions">
-          <span class="legend"><i class="tx"></i>TX <i class="rx"></i>RX</span>
-          <button id="export-raw-log">CSVエクスポート</button>
-        </div>
-      </div>
-      <div id="log" class="log"><p class="empty">接続するとログが表示されます。</p></div>
-    </section>
+    <!-- モニタ：論理軸カード（F-RAM-DASH-01） -->
+    <div id="tab-monitor" class="app-tab-panel single">
+      <div id="axis-cards" class="axis-cards"></div>
+      <section class="panel">
+        <div class="panel-title"><h2>イベント</h2><button id="events-clear" class="small">クリア</button></div>
+        <ol id="event-list" class="event-list"><li class="empty">イベントはまだありません</li></ol>
+      </section>
     </div>
 
-    <div id="tab-motor" class="app-tab-panel" hidden>
-    <section class="panel control-panel">
-      <div class="panel-title control-title">
-        <div>
-          <p class="eyebrow">PHASE 7 · CONTROL APP IPC</p>
-          <h2>モーション制御</h2>
-        </div>
-        <span id="control-state" class="state disconnected">制御アプリ未接続</span>
-      </div>
-      <p class="control-help">
-        論理軸を基板固有IDとローカル軸へ変換し、Named Pipe経由で制御アプリへ中継します。
-      </p>
-      <fieldset id="control-fieldset" class="control-fieldset" disabled>
-        <div class="control-axis-select">
-          <label for="control-axis">操作する論理軸</label>
-          <select id="control-axis"></select>
-        </div>
-        <div class="control-safety-actions">
-          <button data-control-command="ENABLE">ENABLE</button>
-          <button data-control-command="DISABLE">DISABLE</button>
-          <button data-control-command="STOP" class="caution">STOP</button>
-          <button data-control-command="STOP_FREE" class="caution">STOP_FREE</button>
-          <button data-control-command="CLEAR_FAULT">CLEAR_FAULT</button>
-          <button data-control-command="HOME">HOME</button>
-        </div>
-        <div class="control-motion-grid">
-          <article class="control-card">
-            <h3>ジョグ（VEL）</h3>
-            <label>速度 (steps/s)<input id="jog-speed" type="number" step="1" value="1000"></label>
-            <div class="jog-actions">
-              <button id="jog-negative">− 押下中</button>
-              <button id="jog-positive">＋ 押下中</button>
+    <!-- 軸詳細・操作（F-RAM-DASH-02 / F-RAM-SENS / F-RAM-CTRL） -->
+    <div id="tab-detail" class="app-tab-panel single" hidden>
+      <div id="detail-axis-buttons" class="axis-selector" role="tablist" aria-label="論理軸"></div>
+      <div class="detail-grid">
+        <section class="panel">
+          <div class="panel-title"><h2 id="detail-title">状態</h2><span id="detail-state" class="state">—</span></div>
+          <div id="detail-status"></div>
+        </section>
+        <section class="panel" id="detail-control">
+          <div class="panel-title"><h2>操作</h2><small id="detail-control-note"></small></div>
+          <div class="ctl-row">
+            <button data-cmd="ENABLE">励磁 ON</button>
+            <button data-cmd="DISABLE">脱力</button>
+            <button data-cmd="STOP">停止</button>
+            <button data-cmd="CLEAR_FAULT">異常解除</button>
+          </div>
+          <div class="ctl-group">
+            <label>ジョグ <span class="hint">押している間だけ回転</span></label>
+            <div class="ctl-row">
+              <input id="jog-speed" type="number" min="1" step="100" value="800" aria-label="ジョグ速度"><span class="unit">step/s</span>
+              <button class="jog" data-jog="-1">◀ −</button>
+              <button class="jog" data-jog="1">+ ▶</button>
             </div>
-            <small>押下中はVELを継続送信し、離すとSTOPします。</small>
-          </article>
-          <article class="control-card">
-            <h3>相対移動（MOVE）</h3>
-            <label>移動量 (steps)<input id="move-steps" type="number" step="1" value="1000"></label>
-            <button id="send-move">MOVEを実行</button>
-          </article>
-          <article class="control-card">
-            <h3>絶対移動（MOVETO）</h3>
-            <label>目標位置 (steps)<input id="moveto-position" type="number" step="1" value="0"></label>
-            <button id="send-moveto">MOVETOを実行</button>
-          </article>
-        </div>
-        <div class="sync-move">
-          <h3>同一基板内の同期移動（SYNC_MOVE）</h3>
-          <div id="sync-move-groups"></div>
-        </div>
-      </fieldset>
-      <p id="control-message" class="message" aria-live="polite"></p>
-      <div id="estop-results" class="estop-results"></div>
-      <div>
-        <h3 class="control-event-heading">制御イベント</h3>
-        <div id="control-events" class="control-events"><p class="empty">イベントはまだありません。</p></div>
+          </div>
+          <div class="ctl-group">
+            <label>関節角度</label>
+            <div class="ctl-row">
+              <input id="step-deg" type="number" step="0.1" value="1.0" aria-label="1回の回転角度"><span class="unit">°</span>
+              <button data-move-deg="-1">− 回転</button>
+              <button data-move-deg="1">+ 回転</button>
+            </div>
+            <div class="ctl-row">
+              <input id="target-deg" type="number" step="0.1" placeholder="目標" aria-label="目標関節角度"><span class="unit">°</span>
+              <button id="moveto-deg">目標へ移動</button>
+            </div>
+          </div>
+          <details class="ctl-more">
+            <summary>ステップ指定・原点復帰</summary>
+            <div class="ctl-row">
+              <input id="move-steps" type="number" step="1" value="200" aria-label="ステップ数"><span class="unit">step</span>
+              <button data-move-step="MOVE">相対移動</button>
+              <button data-move-step="MOVETO">絶対移動</button>
+            </div>
+            <div class="ctl-row">
+              <span class="unit">原点復帰</span>
+              <button data-home="NEG">− 側</button>
+              <button data-home="POS">+ 側</button>
+            </div>
+          </details>
+          <div class="ctl-group">
+            <label>位置の確定</label>
+            <div class="ctl-row">
+              <button id="sync-position">センサから位置を合わせる</button>
+              <button id="joint-zero">現在の姿勢を関節0°にする</button>
+            </div>
+          </div>
+          <p id="control-message" class="message" aria-live="polite"></p>
+        </section>
       </div>
-    </section>
-
-    <section class="panel joint-verify-panel">
-      <div class="panel-title">
-        <div>
-          <p class="eyebrow">JOINT ANGLE VERIFICATION</p>
-          <h2>関節角度検証</h2>
+      <section class="panel">
+        <div class="panel-title">
+          <h2>トレンド</h2>
+          <div class="toolbar">
+            <select id="trend-window" aria-label="表示時間幅">
+              <option value="10">10 s</option><option value="30">30 s</option><option value="60" selected>60 s</option><option value="300">300 s</option>
+            </select>
+            <button id="trend-pause" class="small">一時停止</button>
+            <button id="trend-clear" class="small">クリア</button>
+          </div>
         </div>
-      </div>
-      <p class="control-help">
-        制御アプリ経由でUSB取得したドライバ角度・エンコーダ角度・POT角度を論理軸ごとに確認し、制御アプリ経由で角度移動とPOTゼロ設定を実行します。
-      </p>
-      <div id="joint-verify-grid" class="joint-verify-grid"></div>
-      <p id="joint-verify-message" class="message" aria-live="polite"></p>
-    </section>
-
-    <section class="panel maintenance-panel">
-      <div class="panel-title">
-        <div>
-          <p class="eyebrow">PHASE 3</p>
-          <h2>Bridge 保守コマンド</h2>
+        <div class="trend-grid">
+          <div><h3>速度</h3><div id="trend-speed" class="trend"></div></div>
+          <div><h3>位置</h3><div id="trend-position" class="trend"></div></div>
+          <div><h3>出力軸角度</h3><div id="trend-angle" class="trend"></div></div>
+          <div><h3>電源・温度</h3><div id="trend-power" class="trend"></div></div>
         </div>
-        <span id="maintenance-target" class="badge">基板未選択</span>
-      </div>
-      <p class="maintenance-help">
-        選択中のbridgeだけを操作します。ギア角度モニタの保守操作であり、モーター制御や安全機構には影響しません。
-      </p>
-      <div class="maintenance-actions">
-        <button data-maintenance="fault_clear">Fault clear</button>
-        <button data-maintenance="rescan">Rescan</button>
-        <button data-maintenance="mux_reset" class="caution">MUX reset</button>
-        <button data-maintenance="reboot" class="danger-inline">Reboot</button>
-      </div>
-      <div id="maintenance-channels" class="maintenance-channels"></div>
-      <p id="maintenance-message" class="message" aria-live="polite"></p>
-    </section>
+      </section>
+      <details class="panel raw-panel">
+        <summary>テレメトリ全項目（生値）</summary>
+        <div id="detail-raw"></div>
+      </details>
     </div>
 
-    <div id="tab-monitor" class="app-tab-panel" hidden>
-    <section class="panel dashboard-panel">
-      <div class="panel-title">
-        <div>
-          <p class="eyebrow">PHASE 9 · INTEGRATED VIEW + TRENDS</p>
-          <h2>統合ダッシュボード</h2>
+    <!-- 関節検証（F-RAM-VERIFY） -->
+    <div id="tab-verify" class="app-tab-panel single" hidden>
+      <section class="panel">
+        <div class="panel-title">
+          <h2>関節検証</h2>
+          <div class="toolbar">
+            <label class="inline">回転 <select id="verify-mode"><option value="angle">角度指定</option><option value="jog">押下中連続</option></select></label>
+            <label class="inline">角度 <input id="verify-step" type="number" step="0.1" value="1.0" class="narrow">°</label>
+            <label class="inline">連続速度 <input id="verify-speed" type="number" step="100" value="400" class="narrow">step/s</label>
+          </div>
         </div>
-        <div id="dashboard-boards" class="board-state-list"></div>
-      </div>
-      <nav class="view-switcher" aria-label="統合表示の切替">
-        <button data-dashboard-view="summary" class="active">論理軸サマリー</button>
-        <button data-dashboard-view="detail">軸詳細</button>
-        <button data-dashboard-view="comparison">軸横断比較</button>
-        <button data-dashboard-view="boards">基板単位ビュー</button>
-      </nav>
-      <div id="dashboard-summary" class="dashboard-view">
-        <div class="dashboard-table-wrap">
-          <table class="dashboard-table">
-            <thead><tr><th>論理軸</th><th>状態</th><th>位置</th><th>Enc</th><th>偏差</th><th>中継角度</th><th>直接角度</th><th>差分</th><th>電流</th><th>電圧</th><th>通信</th></tr></thead>
-            <tbody id="dashboard-axis-rows"></tbody>
+        <p class="help">ステップ位置からの関節角度とセンサ（AS5600）からの関節角度を並べて目視で確認します。この画面では警告判定をしません。</p>
+        <div class="table-wrap">
+          <table class="data-table verify-table">
+            <thead><tr>
+              <th>軸</th><th>関節角（ステップ）</th><th>関節角（センサ）</th><th>差</th><th>出力軸（ステップ / センサ）</th>
+              <th>関節0°</th><th>可動範囲</th><th>エンコーダ</th><th>回転</th><th>目標角</th><th>位置</th>
+            </tr></thead>
+            <tbody id="verify-rows"></tbody>
           </table>
         </div>
-      </div>
-      <div id="dashboard-detail" class="dashboard-view" hidden>
-        <div class="axis-detail-heading">
-          <label for="dashboard-axis-select">表示する論理軸</label>
-          <select id="dashboard-axis-select"></select>
-        </div>
-        <div id="axis-detail-content"></div>
-        <div class="trend-toolbar">
-          <strong>トレンド</strong>
-          <div class="trend-window" role="group" aria-label="表示時間幅">
-            <button data-trend-window="10">10s</button><button data-trend-window="30">30s</button>
-            <button data-trend-window="60" class="active">60s</button><button data-trend-window="300">300s</button>
-          </div>
-          <button id="trend-pause" data-trend-pause>一時停止</button>
-          <button id="trend-clear" data-trend-clear>履歴クリア</button>
-        </div>
-        <div class="detail-chart-grid">
-          <article><h3>速度</h3><div id="trend-velocity" class="trend-chart"></div></article>
-          <article><h3>位置 / エンコーダ</h3><div id="trend-position" class="trend-chart"></div></article>
-          <article><h3>偏差</h3><div id="trend-deviation" class="trend-chart"></div></article>
-          <article><h3>電流 / 電圧</h3><div id="trend-power" class="trend-chart"></div></article>
-          <article><h3>ギア角度 <small>赤点はIDLE時の1.0°超過</small></h3><div id="trend-gear" class="trend-chart"></div></article>
-        </div>
-      </div>
-      <div id="dashboard-comparison" class="dashboard-view" hidden>
-        <div class="comparison-toolbar">
-          <label for="comparison-metric">比較メトリック</label>
-          <select id="comparison-metric">
-            <option value="velocity">速度</option><option value="deviation">偏差</option>
-            <option value="currentMa">電流</option><option value="voltageV">電圧</option>
-            <option value="gearDiff">ギア角度差分</option>
-          </select>
-          <div class="trend-window" role="group" aria-label="比較表示時間幅">
-            <button data-trend-window="10">10s</button><button data-trend-window="30">30s</button>
-            <button data-trend-window="60" class="active">60s</button><button data-trend-window="300">300s</button>
-          </div>
-          <button data-trend-pause>一時停止</button>
-          <button data-trend-clear>履歴クリア</button>
-          <span>接続履歴中の論理軸を最大12系列で表示</span>
-        </div>
-        <div id="trend-comparison" class="trend-chart comparison-chart"></div>
-      </div>
-      <div id="dashboard-board-view" class="dashboard-view" hidden>
-        <div id="board-raw-cards" class="board-raw-cards"></div>
-      </div>
-      <p id="dashboard-updated" class="message" aria-live="polite"></p>
-    </section>
-
-    <section class="panel error-panel-section">
-      <div class="panel-title">
-        <div>
-          <p class="eyebrow">FAULT / ERROR STATUS</p>
-          <h2>エラーパネル</h2>
-        </div>
-      </div>
-      <p class="control-help">
-        論理軸ごとにドライバのFAULT状態・角度・電源・通信リンクを一覧表示します。
-      </p>
-      <div id="error-panel-grid" class="error-panel-grid"></div>
-    </section>
-
-    <section class="panel fault-trace-panel">
-      <div class="panel-title">
-        <div>
-          <p class="eyebrow">FAULT_TRACE · 10MS × 400</p>
-          <h2>エラー直前ログ タイムチャート</h2>
-        </div>
-        <select id="fault-trace-select"><option value="">キャプチャなし</option></select>
-      </div>
-      <p class="control-help">
-        EVT FAULT受信直後にドライバのFAULT_TRACEリングバッファ（軸ごと直近4秒・10ms間隔）を自動取得します。横軸はキャプチャ時刻を0とした経過秒（負値=過去）。赤破線はFAULT状態に入った時刻です。
-      </p>
-      <div id="fault-trace-summary" class="fault-trace-summary empty">キャプチャを選択してください。</div>
-      <div class="fault-trace-grid">
-        <article><h3>ステップ位置 / エンコーダ換算位置</h3><div id="fault-trace-position" class="trend-chart"></div></article>
-        <article><h3>偏差 (diff = enc_steps − step_pos)</h3><div id="fault-trace-diff" class="trend-chart"></div></article>
-        <article><h3>速度 [steps/s]</h3><div id="fault-trace-velocity" class="trend-chart"></div></article>
-        <article><h3>電流 [mA]</h3><div id="fault-trace-current" class="trend-chart"></div></article>
-      </div>
-    </section>
-
-    <section class="panel logging-panel">
-      <div class="panel-title">
-        <div>
-          <p class="eyebrow">PHASE 4 · 1000 MS</p>
-          <h2>Bridge CSVログ記録</h2>
-        </div>
-        <span id="logging-state" class="state disconnected">停止中</span>
-      </div>
-      <p class="logging-help">
-        接続中の全bridgeから status / channels / master を定期取得し、チャンネルごとに追記します。
-      </p>
-      <div class="logging-actions">
-        <button id="start-logging">保存先を選んで開始</button>
-        <button id="stop-logging" class="danger" disabled>ログ記録を停止</button>
-      </div>
-      <code id="logging-path" class="logging-path">保存先未選択</code>
-      <p id="logging-message" class="message" aria-live="polite"></p>
-    </section>
+        <p id="verify-message" class="message" aria-live="polite"></p>
+      </section>
     </div>
 
-    <div id="tab-threshold" class="app-tab-panel" hidden>
-    <section class="panel threshold-panel">
-      <div class="panel-title">
-        <div>
-          <p class="eyebrow">STALL / OVERCURRENT TUNING</p>
-          <h2>フォルト閾値調整</h2>
+    <!-- トレンド比較（F-RAM-GRAPH-02） -->
+    <div id="tab-compare" class="app-tab-panel single" hidden>
+      <section class="panel">
+        <div class="panel-title">
+          <h2>軸横断トレンド</h2>
+          <div class="toolbar">
+            <select id="compare-metric" aria-label="比較する項目"></select>
+            <select id="compare-window" aria-label="表示時間幅">
+              <option value="10">10 s</option><option value="30">30 s</option><option value="60" selected>60 s</option><option value="300">300 s</option>
+            </select>
+          </div>
         </div>
-        <span id="threshold-state" class="state disconnected">制御アプリ未接続</span>
-      </div>
-      <p class="control-help">
-        STALL（脱調）・OVERCURRENT（過電流）検知の閾値を、SteppingMotorDriver基板ごとにまとめて調整します。
-        実機の基板を見ながら対応する軸を確認できるよう、基板単位で表示しています。
-        脱調閾値（STALL_FAULT）は軸ごと・モーション停止中のみ変更可能（動作中は<code>E004</code>で拒否）。
-        過電流閾値（CURRENT_LIMIT）は基板内の全軸で単一の電流センサを共有しているため基板共通の値です。
-        マイクロステップとギア比は「設定」タブに移動しました。
-        「設定」ボタンは即座に基板へ反映されますが、電源断で失われます。恒久的に残すには基板ごとの
-        「基板設定をNVSに保存」ボタンを押してください（この基板の全軸・全設定が一括で保存されます）。
-      </p>
-      <div id="threshold-board-groups" class="board-groups"></div>
-      <p id="threshold-message" class="message" aria-live="polite"></p>
-    </section>
+        <div id="trend-comparison" class="trend"></div>
+      </section>
     </div>
 
-    <div id="tab-settings" class="app-tab-panel" hidden>
-    <section class="panel driver-settings-panel">
-      <div class="panel-title">
-        <div>
-          <p class="eyebrow">MOTOR DRIVER SETTINGS</p>
-          <h2>モータードライバ設定</h2>
+    <!-- 設定（F-RAM-MAP / F-RAM-PARAM） -->
+    <div id="tab-settings" class="app-tab-panel single" hidden>
+      <section class="panel">
+        <div class="panel-title"><h2>軸マッピング</h2><button id="mapping-save">保存</button></div>
+        <p class="help">論理軸ごとに CAN ノード ID（基板の DIP スイッチ）を割り当てます。ギヤ比などの設定値を見て、関節とノードの取り違えがないか確認してください。</p>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>論理軸</th><th>表示名</th><th>ノードID</th><th>接続</th><th>FW</th><th>ギヤ比</th><th>step/rev</th><th>μstep</th><th>J10モード</th></tr></thead>
+            <tbody id="mapping-rows"></tbody>
+          </table>
         </div>
-        <span id="driver-settings-state" class="state disconnected">制御アプリ未接続</span>
-      </div>
-      <p class="control-help">
-        マイクロステップ・ギア比・モーションプロファイルを、SteppingMotorDriver基板ごとにまとめて設定します。
-        実機の基板を見ながら対応する軸を確認できるよう、基板単位で表示しています。
-        マイクロステップは基板内の全軸共通です。起動時および基板のUSB接続時に現在値を自動取得して反映します。
-        「設定」ボタンは即座に基板へ反映されますが、電源断で失われます。恒久的に残すには基板ごとの
-        「基板設定をNVSに保存」ボタンを押してください（この基板の全軸・全設定が一括で保存されます）。
-      </p>
-      <div id="driver-settings-board-groups" class="board-groups"></div>
-      <p id="driver-settings-message" class="message" aria-live="polite"></p>
-    </section>
+        <p id="mapping-unassigned" class="message warn"></p>
+        <p id="mapping-message" class="message" aria-live="polite"></p>
+      </section>
 
-    <section class="panel mapping-panel">
-      <div class="panel-title">
-        <div>
-          <p class="eyebrow">PHASE 2</p>
-          <h2>軸マッピング設定</h2>
-        </div>
-        <button id="save-mapping">マッピングを保存</button>
+      <div class="settings-axis-bar">
+        <span>対象軸</span>
+        <div id="settings-axis-buttons" class="axis-selector"></div>
       </div>
-      <p class="mapping-help">
-        論理軸は最大12軸です。割当はCOM番号ではなく基板固有IDで保存されます。
-        ここで基板・軸を割り当てないと「Motor単体動作確認・検証」タブの操作パネルは有効になりません。
-      </p>
-      <div id="board-labels" class="board-labels"></div>
-      <div class="mapping-table-wrap">
-        <table class="mapping-table">
-          <thead>
-            <tr>
-              <th>論理軸</th>
-              <th>表示名</th>
-              <th>Motor基板</th>
-              <th>軸</th>
-              <th>Bridge基板</th>
-              <th>CH</th>
-              <th>Gear DIR</th>
-              <th>Gear Offset°</th>
-            </tr>
-          </thead>
-          <tbody id="mapping-rows"></tbody>
-        </table>
-      </div>
-      <p id="mapping-message" class="message" aria-live="polite"></p>
-    </section>
 
-    <section class="panel config-panel">
-      <div class="panel-title">
-        <div>
-          <p class="eyebrow">PHASE 4 · READ ONLY</p>
-          <h2>Bridge パラメータ横断比較</h2>
+      <div class="detail-grid">
+        <section class="panel">
+          <div class="panel-title">
+            <h2>ノード設定</h2>
+            <div class="toolbar">
+              <button id="settings-read" class="small">読み直す</button>
+              <button id="settings-save" class="small">保存（Flash）</button>
+              <button id="settings-load" class="small">Flashから読込</button>
+              <button id="settings-factory" class="small">工場出荷値</button>
+            </div>
+          </div>
+          <div id="settings-notice" class="notice-list"></div>
+          <div class="table-wrap">
+            <table class="data-table settings-table">
+              <thead><tr><th>項目</th><th>現在値</th><th>新しい値</th><th></th></tr></thead>
+              <tbody id="settings-rows"></tbody>
+            </table>
+          </div>
+          <p id="settings-message" class="message" aria-live="polite"></p>
+        </section>
+
+        <section class="panel">
+          <div class="panel-title">
+            <h2>関節設定</h2>
+            <div class="toolbar">
+              <button id="joint-read" class="small">読み直す</button>
+              <button id="joint-write" class="small">書き込み</button>
+            </div>
+          </div>
+          <p class="help">関節 0° は出力軸センサの角度で決めます。保存先は制御アプリです。</p>
+          <div class="form-grid">
+            <label>関節0°の出力軸角度 <span><input id="joint-zeroDeg" type="number" step="0.01"> °</span></label>
+            <label>可動範囲 最小 <span><input id="joint-limitMinDeg" type="number" step="0.1"> °</span></label>
+            <label>可動範囲 最大 <span><input id="joint-limitMaxDeg" type="number" step="0.1"> °</span></label>
+            <label>ジョグ停止の余裕 <span><input id="joint-marginDeg" type="number" step="0.1"> °</span></label>
+            <label>センサ監視の許容差 <span><input id="joint-sensorToleranceDeg" type="number" step="0.1"> °</span></label>
+            <label class="check"><input id="joint-limitsEnabled" type="checkbox"> ソフトリミットを有効にする</label>
+          </div>
+          <div class="ctl-row"><button id="joint-zero-settings">現在の姿勢を関節0°にする</button></div>
+          <p id="joint-message" class="message" aria-live="polite"></p>
+        </section>
+      </div>
+
+      <section class="panel">
+        <div class="panel-title"><h2>表示・記録</h2></div>
+        <div class="form-grid">
+          <label>角度差の警告閾値（静止中） <span><input id="threshold" type="number" step="0.1" min="0.1"> °</span></label>
+          <div class="ctl-row">
+            <button id="csv-toggle">テレメトリCSV記録 開始</button>
+            <small id="csv-state"></small>
+          </div>
+          <small id="event-log-path"></small>
         </div>
-        <button id="refresh-config">config を再取得</button>
-      </div>
-      <p class="config-help">
-        bridgeの実効設定を読み取り専用で表示します。値の変更はこの画面では行いません。
-      </p>
-      <div class="config-table-wrap">
-        <table class="config-table">
-          <thead>
-            <tr>
-              <th>基板</th>
-              <th>ANGLE_SRC</th>
-              <th>POLL_PERIOD_MS</th>
-              <th>STATUS_DECIM</th>
-              <th>AS5600_CONF</th>
-              <th>CH_ENABLE</th>
-              <th>DIR_CONFIG</th>
-              <th>DIR_APPLIED</th>
-            </tr>
-          </thead>
-          <tbody id="config-rows"></tbody>
-        </table>
-      </div>
-      <p id="config-message" class="message" aria-live="polite"></p>
-    </section>
+        <div class="ctl-row"><button id="display-save">保存</button></div>
+        <p id="display-message" class="message" aria-live="polite"></p>
+      </section>
+
+      <details class="panel raw-panel">
+        <summary>IPC 通信ログ</summary>
+        <div class="toolbar"><label class="check"><input id="log-telemetry" type="checkbox"> テレメトリも表示</label><button id="log-clear" class="small">クリア</button></div>
+        <pre id="ipc-log" class="ipc-log"></pre>
+      </details>
+    </div>
+
+    <div id="tab-dh-lab" class="app-tab-panel dh-lab" hidden>
+      <section class="panel dh-wide">
+        <div class="panel-title"><div><p class="eyebrow">LOCAL · STANDARD DH</p><h2>DH Robot Lab · Motor Control</h2></div><span id="dh-mode" class="state">Preview</span></div>
+        <div class="dh-toolbar">
+          <label>角度 <select id="dh-unit"><option value="deg">deg</option><option value="rad">rad</option></select></label>
+          <label>関節名 <select id="dh-index"><option value="0">J0 start</option><option value="1">J1 start</option></select></label>
+          <label>描画 <select id="dh-view"><option value="overlay">重ね合わせ</option><option value="commanded">theta + q</option><option value="fixed">固定 theta のみ</option><option value="actual">実機のみ</option></select></label>
+          <label>実機角度 <select id="dh-actual-source" title="CAN ノードのモーター（出力軸）角度から実機姿勢を描く"><option value="step">ステップ換算 (posDeg)</option><option value="sensor">センサ (shaftDeg)</option><option value="off">表示しない</option></select></label>
+          <button id="dh-connect">Mock 接続</button><button id="dh-arm">Armed に切替</button><button id="dh-send">Mock へ送信</button><button id="dh-estop" class="danger">Emergency Stop</button><button id="dh-clear-stop">停止解除</button>
+        </div>
+        <p class="control-help">初期状態は Preview です。Lab の送信先は Mock のみです。実機への送信は実装していません。</p>
+        <div class="dh-toolbar dh-actual-bar"><span id="dh-actual-state" class="state">実機: —</span><button id="dh-adopt-actual" title="実機のモーター角度から求めた q を目標 q に取り込む（Preview に戻ります）">実機姿勢を目標 q に取り込む</button><button id="dh-zero-from-actual" title="現在の実機モーター角度が、いま表の q に一致するよう各軸の motor zero を補正">実機角度 = 現在の q として motor zero を補正</button></div>
+        <p class="control-help">実機姿勢（紫）は、軸マッピングの i 番目の軸を DH の i 番目の関節として、ノードのモーター角度から q = joint zero + direction × (motor − motor zero) ÷ gearRatio で求めます。ノードの角度は出力軸角度（ギヤ比換算済み）なので、通常 gearRatio は 1 にしてください。合わせ方: 実機を既知の姿勢（例: 直立）に置き、表の q をその姿勢に合わせてから「motor zero を補正」→ 向きが逆の軸は direction を切り替え → 保存。</p>
+        <p id="dh-message" class="message" aria-live="polite"></p>
+        <div class="dh-table-wrap"><table class="dh-table"><thead><tr><th>Joint</th><th>q</th><th>スライダー</th><th>motorAngle</th><th>実機 motor → q</th><th>controlValue</th><th>thetaFixed</th><th>direction</th><th>gearRatio</th><th>joint min/max</th><th>状態</th><th>有効</th></tr></thead><tbody id="dh-rows"></tbody></table></div>
+      </section>
+      <section class="panel dh-wide">
+        <div class="panel-title"><div><p class="eyebrow">STANDARD DH · 手動入力</p><h2>DH パラメータ調整</h2></div>
+          <div class="dh-param-actions">
+            <span>軸数</span><button id="dh-axis-remove" title="最後の軸を削除">−</button><strong id="dh-axis-count">6</strong><button id="dh-axis-add" title="最後に軸を追加（関節/モーター/校正設定は最後の軸を複製、DH 値は 0）">＋</button>
+            <span id="dh-save-state" class="state">保存済み</span>
+            <button id="dh-save">保存</button>
+            <button id="dh-param-revert" title="最後に保存した時点の DH 値・軸構成に戻す">保存時に戻す</button>
+          </div>
+        </div>
+        <p class="control-help">値を変更すると即座に検証・適用され、3D 姿勢と変換行列に反映されます（適用時は Preview に戻ります）。長さは mm、角度は上の「角度」単位に従います。変更は「保存」を押すまでファイルに書き込まれません。</p>
+        <div class="dh-table-wrap"><table class="dh-table dh-param-table"><thead><tr><th>Joint</th><th>d [mm]</th><th>a [mm]</th><th>α (alpha)</th><th>θ fixed (offset)</th><th>joint zero</th><th>motor zero</th><th>θ 実効 (θfixed + q)</th></tr></thead><tbody id="dh-param-rows"></tbody></table></div>
+      </section>
+      <section class="panel dh-viewer"><div class="panel-title"><h2>3D 姿勢・座標系</h2><div class="dh-zoom-actions"><button id="dh-open-sim" class="small" title="DH パラメータと連動した 3D レンダリングのシミュレーション画面を別ウィンドウで開く">3D シミュレーション ↗</button><span>移動</span><button class="small" data-pan="left" title="左へ移動">←</button><button class="small" data-pan="up" title="上へ移動">↑</button><button class="small" data-pan="down" title="下へ移動">↓</button><button class="small" data-pan="right" title="右へ移動">→</button><span>ズーム</span><button id="dh-zoom-out" class="small" title="縮小">−</button><span id="dh-zoom-level">100%</span><button id="dh-zoom-in" class="small" title="拡大">＋</button><button id="dh-view-reset" class="small" title="回転・ズーム・移動を初期状態に戻す">リセット</button></div></div><p class="control-help">左ドラッグ: 回転 · ホイール: ズーム（カーソル位置中心） · 右ドラッグ / Shift+ドラッグ / ←↑↓→: 移動 · ダブルクリック: リセット（キー操作は 3D 表示をクリックしてから: 矢印=移動、+/−=ズーム、0=リセット）</p><canvas id="dh-canvas" width="900" height="500" aria-label="ロボットの三次元姿勢"></canvas><div id="dh-pose-summary"></div></section>
+      <section class="panel dh-matrices"><div class="panel-title"><h2>累積変換行列</h2></div><div id="dh-matrix-list"></div></section>
+      <section class="panel dh-wide"><div class="panel-title"><h2>設定 JSON・校正</h2><div><button id="dh-import">JSON 読込</button><button id="dh-export">JSON 保存</button><button id="dh-apply">JSON を適用</button></div></div><p class="control-help">軸ごとの DH 値、ゼロ点、可動範囲、校正点は下の JSON で編集できます。適用時にスキーマと単調性を検証し、Preview に戻ります。</p><textarea id="dh-json" spellcheck="false" aria-label="DH 設定 JSON"></textarea><h3>Mock 送信ログ</h3><pre id="dh-log"></pre></section>
     </div>
   </main>
-
+  <script>var exports = {};</script>
+  <script src="../shared/node-defs.js"></script>
+  <script>window.nodeDefs = exports;</script>
   <script src="../../node_modules/uplot/dist/uPlot.iife.min.js"></script>
   <script src="trend-charts.js"></script>
-  <script src="fault-trace-panel.js"></script>
+  <script src="dh-lab-ui.js"></script>
+  <script src="numeric-input.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

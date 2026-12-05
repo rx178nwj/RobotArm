@@ -1,47 +1,31 @@
 import { EventEmitter } from "node:events";
 import net from "node:net";
+import { CONTROL_COMMANDS } from "../../shared/node-defs";
 import type {
-  BoardStatus,
   CommandResult,
-  ControlCommand,
   ControlEvent,
   EstopResult,
-  FaultTraceSample,
-  MotorAxisStatus,
-  MotorFaultInfo,
-  MotorGearStatus,
-  MotorJointAngle,
-  MotorPower,
-  MotorSnapshot
+  JointConfig,
+  JointTelemetry,
+  LinkState,
+  NodeConnection,
+  NodeTelemetry
 } from "../../shared/types";
-
-/** A FAULT_TRACE capture as received from control_app, before axis-label resolution. */
-export interface RawFaultTraceCapture {
-  boardId: string;
-  localAxis: number;
-  intervalMs: number;
-  capturedAt: number;
-  reason?: string;
-  samples: FaultTraceSample[];
-}
 
 export const CONTROL_APP_PIPE_PATH = "\\\\.\\pipe\\robotarm-control-app";
 
+/** 制御アプリ IPC 0.3 クライアント（CONTROL_APP_REQUIREMENTS.md §5.1） */
 export interface ControlAppClient extends EventEmitter {
   readonly connected: boolean;
-  readonly boards: BoardStatus[];
-  sendCommand(
-    boardId: string,
-    axis: number,
-    command: string,
-    args?: unknown[]
-  ): Promise<CommandResult>;
+  readonly adapter: LinkState;
+  readonly nodes: NodeConnection[];
+  sendCommand(nodeId: number, command: string, args?: unknown[]): Promise<CommandResult>;
   sendEstop(): Promise<EstopResult>;
   on(event: "connectionChanged", listener: (connected: boolean) => void): this;
+  on(event: "nodesChanged", listener: (adapter: LinkState, nodes: NodeConnection[]) => void): this;
   on(event: "controlEvent", listener: (event: ControlEvent) => void): this;
-  on(event: "boardsChanged", listener: (boards: BoardStatus[]) => void): this;
-  on(event: "telemetry", listener: (snapshot: MotorSnapshot) => void): this;
-  on(event: "faultTrace", listener: (capture: RawFaultTraceCapture) => void): this;
+  on(event: "telemetry", listener: (telemetry: NodeTelemetry) => void): this;
+  on(event: "frame", listener: (direction: "send" | "recv", frame: Record<string, unknown>) => void): this;
 }
 
 interface ClientOptions {
@@ -52,32 +36,12 @@ interface ClientOptions {
 }
 
 interface PendingRequest {
-  resolve: (value: unknown) => void;
+  resolve: (value: Record<string, unknown>) => void;
   reject: (reason: Error) => void;
   timer: NodeJS.Timeout;
 }
 
-interface ResponseFrame {
-  id?: unknown;
-  type?: unknown;
-  ok?: unknown;
-  error?: unknown;
-  message?: unknown;
-  results?: unknown;
-}
-
-const COMMANDS = new Set<ControlCommand>([
-  "ENABLE", "DISABLE", "STOP", "STOP_FREE", "CLEAR_FAULT",
-  "HOME", "MOVE", "MOVETO", "VEL", "MOVE_DEG", "MOVETO_DEG",
-  "POT_ZERO_SET", "POT_ZERO_CLEAR", "SYNC_MOVE",
-  "SET_GEAR_RATIO", "GET_GEAR_RATIO",
-  "SET_MOTOR_TYPE", "GET_MOTOR_TYPE",
-  "SET_DRIVER_TYPE", "GET_DRIVER_TYPE",
-  "SET_STALL_FAULT", "GET_STALL_FAULT", "SET_CURRENT_LIMIT", "GET_CURRENT_LIMIT",
-  "SET_MICROSTEP", "GET_MICROSTEP",
-  "SET_VMAX", "GET_VMAX", "SET_ACCEL", "GET_ACCEL", "SET_DECEL", "GET_DECEL",
-  "SAVE", "RECOVER"
-]);
+const COMMANDS = new Set<string>(CONTROL_COMMANDS);
 
 export class NamedPipeControlAppClient extends EventEmitter implements ControlAppClient {
   private socket?: net.Socket;
@@ -87,7 +51,8 @@ export class NamedPipeControlAppClient extends EventEmitter implements ControlAp
   private connecting = false;
   private stopped = false;
   private connectedState = false;
-  private boardsState: BoardStatus[] = [];
+  private adapterState: LinkState = "unknown";
+  private nodesState: NodeConnection[] = [];
   private readonly pending = new Map<number, PendingRequest>();
   private readonly pipePath: string;
   private readonly reconnectIntervalMs: number;
@@ -101,13 +66,9 @@ export class NamedPipeControlAppClient extends EventEmitter implements ControlAp
     if (options.autoStart !== false) this.start();
   }
 
-  get connected(): boolean {
-    return this.connectedState;
-  }
-
-  get boards(): BoardStatus[] {
-    return this.boardsState;
-  }
+  get connected(): boolean { return this.connectedState; }
+  get adapter(): LinkState { return this.adapterState; }
+  get nodes(): NodeConnection[] { return this.nodesState; }
 
   start(): void {
     if (!this.stopped && (this.connectedState || this.connecting)) return;
@@ -127,7 +88,7 @@ export class NamedPipeControlAppClient extends EventEmitter implements ControlAp
       if (this.socket === socket) this.handleData(String(chunk));
     });
     socket.on("error", () => {
-      // A failed connection also emits close. The retry is scheduled there.
+      // 接続失敗でも close が来るので、再試行は close で予約する
     });
     socket.on("close", () => {
       if (this.socket !== socket) return;
@@ -135,7 +96,7 @@ export class NamedPipeControlAppClient extends EventEmitter implements ControlAp
       this.connecting = false;
       this.receiveBuffer = "";
       this.setConnected(false);
-      this.rejectPending(new Error("Control application IPC connection was closed"));
+      this.rejectPending(new Error("制御アプリとのIPC接続が切れました"));
       this.scheduleRetry();
     });
   }
@@ -149,78 +110,58 @@ export class NamedPipeControlAppClient extends EventEmitter implements ControlAp
     this.receiveBuffer = "";
     socket?.destroy();
     this.setConnected(false);
-    this.rejectPending(new Error("Control application IPC client was closed"));
+    this.rejectPending(new Error("制御アプリIPCクライアントを閉じました"));
   }
 
-  async sendCommand(
-    boardId: string,
-    axis: number,
-    command: string,
-    args?: unknown[]
-  ): Promise<CommandResult> {
-    if (!boardId.trim()) throw new Error("A board ID is required");
-    if (!Number.isInteger(axis) || axis < 0 || axis > 2) throw new Error("Local axis must be 0-2");
-    if (!COMMANDS.has(command as ControlCommand)) {
-      throw new Error(`Unsupported control command: ${command}`);
-    }
-    if (args !== undefined && !Array.isArray(args)) throw new Error("Command args must be an array");
+  async sendCommand(nodeId: number, command: string, args?: unknown[]): Promise<CommandResult> {
+    if (!Number.isInteger(nodeId) || nodeId < 0 || nodeId > 7) throw new Error("ノードIDは0〜7です");
+    if (!COMMANDS.has(command)) throw new Error(`未対応のコマンドです: ${command}`);
+    if (args !== undefined && !Array.isArray(args)) throw new Error("引数は配列で指定してください");
     const response = await this.request({
       type: "command",
-      boardId,
-      axis,
+      nodeId,
       command,
       ...(args === undefined ? {} : { args })
-    }) as ResponseFrame;
+    });
     if (response.type !== "result" || typeof response.ok !== "boolean") {
-      throw new Error("Invalid command response from control application");
+      throw new Error("制御アプリの応答形式が不正です");
     }
-    return {
-      ok: response.ok,
-      ...(typeof response.error === "string" ? { error: response.error } : {}),
-      ...(typeof response.message === "string" ? { message: response.message } : {})
-    };
+    return parseCommandResult(response);
   }
 
   async sendEstop(): Promise<EstopResult> {
-    const response = await this.request({ type: "estop" }) as ResponseFrame;
+    const response = await this.request({ type: "estop" });
     if (response.type !== "estop_result" || !Array.isArray(response.results)) {
-      throw new Error("Invalid ESTOP response from control application");
+      throw new Error("制御アプリのESTOP応答形式が不正です");
     }
     return {
-      results: response.results.map((result, index) => {
-        if (
-          !result
-          || typeof result !== "object"
-          || typeof (result as { boardId?: unknown }).boardId !== "string"
-          || typeof (result as { ok?: unknown }).ok !== "boolean"
-        ) {
-          throw new Error(`Invalid ESTOP board result at index ${index}`);
-        }
-        const value = result as { boardId: string; ok: boolean; error?: unknown; message?: unknown };
-        return {
-          boardId: value.boardId,
-          ok: value.ok,
-          ...(typeof value.error === "string" ? { error: value.error } : {}),
-          ...(typeof value.message === "string" ? { message: value.message } : {})
-        };
+      results: response.results.flatMap(item => {
+        if (!isRecord(item) || !Number.isInteger(item.nodeId) || typeof item.ok !== "boolean") return [];
+        return [{
+          nodeId: item.nodeId as number,
+          ok: item.ok,
+          ...(typeof item.error === "string" ? { error: item.error } : {})
+        }];
       })
     };
   }
 
-  private request(frame: Record<string, unknown>): Promise<unknown> {
+  private request(frame: Record<string, unknown>): Promise<Record<string, unknown>> {
     const socket = this.socket;
     if (!this.connectedState || !socket || socket.destroyed || !socket.writable) {
-      return Promise.reject(new Error("Control application is not connected"));
+      return Promise.reject(new Error("制御アプリに接続していません"));
     }
     const id = this.nextRequestId++;
     if (this.nextRequestId > Number.MAX_SAFE_INTEGER) this.nextRequestId = 1;
+    const full = { id, ...frame };
+    this.emit("frame", "send", full);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error("Control application IPC request timed out"));
+        reject(new Error("制御アプリの応答がタイムアウトしました"));
       }, this.requestTimeoutMs);
       this.pending.set(id, { resolve, reject, timer });
-      socket.write(`${JSON.stringify({ id, ...frame })}\n`, error => {
+      socket.write(`${JSON.stringify(full)}\n`, error => {
         if (!error) return;
         const pending = this.pending.get(id);
         if (!pending) return;
@@ -246,37 +187,25 @@ export class NamedPipeControlAppClient extends EventEmitter implements ControlAp
     let frame: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(line);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
-      frame = parsed as Record<string, unknown>;
+      if (!isRecord(parsed) || Array.isArray(parsed)) return;
+      frame = parsed;
     } catch {
+      return; // 不正な JSON は捨てる（§5 堅牢性）
+    }
+    this.emit("frame", "recv", frame);
+    if (frame.type === "telemetry") {
+      const telemetry = parseTelemetryFrame(frame);
+      if (telemetry) this.emit("telemetry", telemetry);
       return;
     }
-    if (
-      frame.type === "event"
-      && typeof frame.boardId === "string"
-      && typeof frame.event === "string"
-      && (frame.axis === undefined || Number.isInteger(frame.axis))
-    ) {
-      this.emit("controlEvent", {
-        boardId: frame.boardId,
-        event: frame.event,
-        ...(typeof frame.axis === "number" ? { axis: frame.axis } : {})
-      } satisfies ControlEvent);
+    if (frame.type === "event") {
+      const event = parseEventFrame(frame);
+      if (event) this.emit("controlEvent", event);
       return;
     }
     if (frame.type === "connection_changed") {
-      const boards = parseBoardStatusList(frame.boards);
-      if (boards) this.setBoards(boards);
-      return;
-    }
-    if (frame.type === "telemetry" && typeof frame.boardId === "string") {
-      const snapshot = parseTelemetryFrame(frame);
-      if (snapshot) this.emit("telemetry", snapshot);
-      return;
-    }
-    if (frame.type === "fault_trace" && typeof frame.boardId === "string") {
-      const capture = parseFaultTraceFrame(frame);
-      if (capture) this.emit("faultTrace", capture);
+      const parsed = parseConnectionChanged(frame);
+      if (parsed) this.setNodes(parsed.adapter, parsed.nodes);
       return;
     }
     if (typeof frame.id !== "number" || !Number.isSafeInteger(frame.id)) return;
@@ -288,15 +217,18 @@ export class NamedPipeControlAppClient extends EventEmitter implements ControlAp
   }
 
   private setConnected(connected: boolean): void {
-    if (!connected && this.boardsState.length > 0) this.setBoards([]);
+    if (!connected) this.setNodes("unknown", []);
     if (this.connectedState === connected) return;
     this.connectedState = connected;
     this.emit("connectionChanged", connected);
   }
 
-  private setBoards(boards: BoardStatus[]): void {
-    this.boardsState = boards;
-    this.emit("boardsChanged", boards);
+  private setNodes(adapter: LinkState, nodes: NodeConnection[]): void {
+    const same = adapter === this.adapterState
+      && JSON.stringify(nodes) === JSON.stringify(this.nodesState);
+    this.adapterState = adapter;
+    this.nodesState = nodes;
+    if (!same) this.emit("nodesChanged", adapter, nodes);
   }
 
   private rejectPending(error: Error): void {
@@ -321,165 +253,110 @@ export class NamedPipeControlAppClient extends EventEmitter implements ControlAp
   }
 }
 
-function parseBoardStatusList(value: unknown): BoardStatus[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const boards: BoardStatus[] = [];
-  for (const item of value) {
-    if (
-      !item
-      || typeof item !== "object"
-      || typeof (item as { boardId?: unknown }).boardId !== "string"
-      || typeof (item as { path?: unknown }).path !== "string"
-      || !["connected", "disconnected", "error"].includes((item as { state?: unknown }).state as string)
-    ) {
-      return undefined;
+export function parseCommandResult(frame: Record<string, unknown>): CommandResult {
+  const result: CommandResult = { ok: frame.ok === true };
+  if (typeof frame.error === "string") result.error = frame.error;
+  if (typeof frame.message === "string") result.message = frame.message;
+  if (isRecord(frame.settings)) {
+    const settings: Record<string, number> = {};
+    for (const [name, value] of Object.entries(frame.settings)) {
+      if (typeof value === "number" && Number.isFinite(value)) settings[name] = value;
     }
-    const entry = item as { boardId: string; path: string; state: BoardStatus["state"] };
-    boards.push({ boardId: entry.boardId, path: entry.path, state: entry.state });
+    result.settings = settings;
   }
-  return boards;
+  if (isRecord(frame.joint)) result.joint = parseJointConfig(frame.joint);
+  for (const key of ["limitMinDeg", "limitMaxDeg", "targetDeg"] as const) {
+    if (typeof frame[key] === "number") result[key] = frame[key] as number;
+  }
+  return result;
 }
 
-export function parseTelemetryFrame(frame: Record<string, unknown>): MotorSnapshot | undefined {
-  try {
-    const axes = parseAxes(frame.axes);
-    const power = frame.power === undefined ? undefined : parsePower(frame.power);
-    const fault = frame.fault === undefined ? undefined : parseFault(frame.fault);
-    const gear = parseGear(frame.gear);
-    const jointAngle = parseJointAngle(frame.jointAngle);
-    const bleStatus = typeof frame.bleStatus === "string" ? frame.bleStatus : undefined;
-    const holdCurrentPercent = frame.holdCurrentPercent === undefined
-      ? undefined
-      : finiteNumber(frame.holdCurrentPercent, "holdCurrentPercent");
-    const metrics: MotorSnapshot["metrics"] = [
-      { label: "Axes", value: axes.length },
-      { label: "Current", value: power ? `${power.current_mA} mA` : "—" },
-      { label: "Voltage", value: power ? `${(power.voltage_mV / 1000).toFixed(2)} V` : "—" },
-      { label: "Fault", value: fault?.reason ?? "—" }
-    ];
-    return {
-      kind: "stepping_motor_driver",
-      boardId: frame.boardId as string,
-      path: "control_app (IPC)",
-      state: "monitoring",
-      lastUpdate: Date.now(),
-      metrics,
-      rawLog: [],
-      axes,
-      power,
-      fault,
-      gear,
-      jointAngle,
-      bleStatus,
-      holdCurrentPercent
-    };
-  } catch {
-    return undefined;
-  }
+export function parseJointConfig(value: Record<string, unknown>): JointConfig {
+  return {
+    zeroDeg: nullableNumber(value.zeroDeg),
+    limitMinDeg: nullableNumber(value.limitMinDeg),
+    limitMaxDeg: nullableNumber(value.limitMaxDeg),
+    limitsEnabled: value.limitsEnabled === true,
+    marginDeg: nullableNumber(value.marginDeg) ?? 1.0,
+    sensorToleranceDeg: nullableNumber(value.sensorToleranceDeg) ?? 2.0
+  };
 }
 
-export function parseFaultTraceFrame(frame: Record<string, unknown>): RawFaultTraceCapture | undefined {
-  try {
-    if (typeof frame.axis !== "number" || typeof frame.intervalMs !== "number") return undefined;
-    if (!Array.isArray(frame.samples)) return undefined;
-    const samples: FaultTraceSample[] = frame.samples.map((item, index) => {
-      if (!isRecord(item)) throw new Error(`samples[${index}]がオブジェクトではありません`);
-      return {
-        state: String(item.state ?? ""),
-        stepPos: finiteNumber(item.stepPos, "stepPos"),
-        encSteps: finiteNumber(item.encSteps, "encSteps"),
-        diff: finiteNumber(item.diff, "diff"),
-        vel: finiteNumber(item.vel, "vel"),
-        currentMa: finiteNumber(item.currentMa, "currentMa")
-      };
+export function parseConnectionChanged(
+  frame: Record<string, unknown>
+): { adapter: LinkState; nodes: NodeConnection[] } | undefined {
+  const adapter: LinkState = frame.adapter === "connected" ? "connected"
+    : frame.adapter === "disconnected" ? "disconnected" : "unknown";
+  if (!Array.isArray(frame.nodes)) return { adapter, nodes: [] };
+  const nodes: NodeConnection[] = [];
+  for (const item of frame.nodes) {
+    if (!isRecord(item) || !isNodeId(item.nodeId)) continue;
+    nodes.push({
+      nodeId: item.nodeId,
+      ...(typeof item.fwVersion === "string" ? { fwVersion: item.fwVersion } : {})
     });
-    return {
-      boardId: frame.boardId as string,
-      localAxis: frame.axis,
-      intervalMs: frame.intervalMs,
-      capturedAt: typeof frame.capturedAt === "number" ? frame.capturedAt : Date.now(),
-      ...(typeof frame.reason === "string" ? { reason: frame.reason } : {}),
-      samples
-    };
-  } catch {
-    return undefined;
   }
+  nodes.sort((a, b) => a.nodeId - b.nodeId);
+  return { adapter, nodes: adapter === "connected" ? nodes : [] };
 }
 
-export function parseAxes(value: unknown): MotorAxisStatus[] {
-  if (!Array.isArray(value)) throw new Error("axesは配列ではありません");
-  return value.map((item, index) => {
-    if (!isRecord(item)) throw new Error(`axes[${index}]がオブジェクトではありません`);
-    return {
-      axis: finiteNumber(item.axis, "axis"),
-      state: String(item.state ?? ""),
-      pos: finiteNumber(item.pos, "pos"),
-      vel: finiteNumber(item.vel, "vel"),
-      enc: finiteNumber(item.enc, "enc")
-    };
-  });
+export function parseEventFrame(frame: Record<string, unknown>): ControlEvent | undefined {
+  if (!isNodeId(frame.nodeId) || typeof frame.event !== "string") return undefined;
+  const { type: _type, ...rest } = frame;
+  return { ...rest, nodeId: frame.nodeId, event: frame.event } as ControlEvent;
 }
 
-export function parsePower(value: unknown): MotorPower {
-  if (!isRecord(value) || !Array.isArray(value.pot)) throw new Error("power形式が不正です");
+/** `telemetry` フレームを型に落とす。必須の生値が欠けていれば捨てる。未知のフィールドは無視する。 */
+export function parseTelemetryFrame(frame: Record<string, unknown>, now = Date.now()): NodeTelemetry | undefined {
+  if (!isNodeId(frame.nodeId)) return undefined;
+  const required = ["state", "fault", "status", "position", "speed"] as const;
+  if (required.some(key => typeof frame[key] !== "number" || !Number.isFinite(frame[key]))) return undefined;
+  const sensor = isRecord(frame.sensor) ? frame.sensor : {};
   return {
-    pot: value.pot.map(item => finiteNumber(item, "pot")),
-    current_mA: finiteNumber(value.current_mA, "current_mA"),
-    voltage_mV: finiteNumber(value.voltage_mV, "voltage_mV")
+    nodeId: frame.nodeId,
+    state: frame.state as number,
+    fault: frame.fault as number,
+    status: frame.status as number,
+    cmdResult: nullableNumber(frame.cmdResult) ?? 0,
+    position: frame.position as number,
+    speed: frame.speed as number,
+    vmMv: nullableNumber(frame.vmMv),
+    boardTempC: nullableNumber(frame.boardTempC),
+    mcuTempC: nullableNumber(frame.mcuTempC),
+    configStatus: nullableNumber(frame.configStatus) ?? 0,
+    sensor: {
+      status: nullableNumber(sensor.status) ?? 0,
+      raw: nullableNumber(sensor.raw),
+      shaftDeg: nullableNumber(sensor.shaftDeg)
+    },
+    inputStatus: nullableNumber(frame.inputStatus) ?? 0,
+    encCount: nullableNumber(frame.encCount),
+    posDeg: nullableNumber(frame.posDeg),
+    deviationDeg: nullableNumber(frame.deviationDeg),
+    joint: isRecord(frame.joint) ? parseJointTelemetry(frame.joint) : null,
+    receivedAt: now
   };
 }
 
-export function parseFault(value: unknown): MotorFaultInfo {
-  if (!isRecord(value)) throw new Error("fault形式が不正です");
+function parseJointTelemetry(value: Record<string, unknown>): JointTelemetry {
   return {
-    reason: String(value.reason ?? ""),
-    axis_mask: finiteNumber(value.axis_mask, "axis_mask"),
-    timestamp_us: finiteNumber(value.timestamp_us, "timestamp_us")
+    zeroSet: value.zeroSet === true,
+    zeroDeg: nullableNumber(value.zeroDeg),
+    positionConfirmed: value.positionConfirmed === true,
+    limitsEnabled: value.limitsEnabled === true,
+    limitMinDeg: nullableNumber(value.limitMinDeg),
+    limitMaxDeg: nullableNumber(value.limitMaxDeg),
+    jointDeg: nullableNumber(value.jointDeg),
+    sensorJointDeg: nullableNumber(value.sensorJointDeg)
   };
 }
 
-export function parseGear(value: unknown): MotorGearStatus[] {
-  if (isRecord(value) && value.state === "UNAVAILABLE") return [];
-  if (!Array.isArray(value)) throw new Error("gearは配列ではありません");
-  return value.map((item, index) => {
-    if (!isRecord(item)) throw new Error(`gear[${index}]がオブジェクトではありません`);
-    const state = String(item.state ?? "UNAVAILABLE");
-    if (state !== "OK" && state !== "DEGRADED" && state !== "UNAVAILABLE") {
-      throw new Error(`gear[${index}]のstateが不正です`);
-    }
-    return {
-      axis: finiteNumber(item.axis, "axis"),
-      angleDeg: state === "UNAVAILABLE" ? null : finiteNumber(item.angleDeg, "angleDeg"),
-      state,
-      deviationDeg: item.deviationDeg === undefined || item.deviationDeg === null
-        ? null
-        : finiteNumber(item.deviationDeg, "deviationDeg")
-    };
-  });
+function nullableNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-export function parseJointAngle(value: unknown): MotorJointAngle[] {
-  if (!Array.isArray(value)) throw new Error("jointAngleは配列ではありません");
-  return value.map((item, index) => {
-    if (!isRecord(item)) throw new Error(`jointAngle[${index}]がオブジェクトではありません`);
-    return {
-      axis: finiteNumber(item.axis, "axis"),
-      posDeg: nullableFiniteNumber(item.posDeg, "posDeg"),
-      encDeg: nullableFiniteNumber(item.encDeg, "encDeg"),
-      potDegRaw: nullableFiniteNumber(item.potDegRaw, "potDegRaw"),
-      potDegZeroed: nullableFiniteNumber(item.potDegZeroed, "potDegZeroed")
-    };
-  });
-}
-
-function finiteNumber(value: unknown, field: string): number {
-  const number = Number(value);
-  if (!Number.isFinite(number)) throw new Error(`${field}が数値ではありません`);
-  return number;
-}
-
-function nullableFiniteNumber(value: unknown, field: string): number | null {
-  return value === null || value === undefined ? null : finiteNumber(value, field);
+function isNodeId(value: unknown): value is number {
+  return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 7;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

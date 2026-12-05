@@ -1,239 +1,122 @@
 # Robot Arm Monitor
 
-## 関節角度検証パネル
+RobotArm2 の各関節を駆動する **StepperMotorDriver-Node（CAN 接続、1軸/台、ノード ID 0〜7）** を横断して監視・操作するデスクトップアプリです。
+本アプリはノードやアダプタに直接つながりません。データ源と操作の中継先は**制御アプリ（control_app）のローカル IPC だけ**です
+（Named Pipe `\\.\pipe\robotarm-control-app`、IPC 0.3。仕様は [design/CONTROL_APP_REQUIREMENTS.md](../design/CONTROL_APP_REQUIREMENTS.md)）。
 
-「関節角度検証」では、最大12論理軸についてPOT生角度、POTゼロ補正角度、エンコーダ角度、
-ドライバ位置角度を同時表示します。角度指定の相対・絶対移動、押下中の連続回転、POTゼロ設定・解除は、
-既存のモーション制御と同様に制御アプリのNamed Pipe IPCを経由します。
+```
+robot_arm_monitor ◄─ローカルIPC─► 制御アプリ ─USB─ SH-C30L ─CAN─ Node ID 0〜7
+```
 
-この機能にはJoint Angle characteristic対応SteppingMotorDriverファームウェアと、
-`MOVE_DEG` / `MOVETO_DEG` / `POT_ZERO_SET` / `POT_ZERO_CLEAR`対応の制御アプリが必要です。
-旧ファームウェアではセンサ値を「未対応」と表示し、BLE監視の他機能は継続します。
-制御アプリが未接続の場合もセンサ表示は継続し、操作ブロックだけを無効化します。
-
-RobotArm2 統合モニタの Phase 9 実装です。複数の`multi_i2c_bridge`を
-USB-CDCで個別に接続する機能に加え、複数のSteppingMotorDriverへBLEで接続し、
-読み取り専用テレメトリを監視できます。モーション操作はSteppingMotorDriverへ
-直接送信せず、Windows Named Pipe経由で別プロセスの制御アプリへ中継します。
+要件は [REQUIREMENTS.md](REQUIREMENTS.md)（0.2）を正とします。
 
 ## 起動
 
-Windows 10/11 と Node.js が必要です。
+Windows 10/11 と Node.js 22 以降が必要です。
 
 ```powershell
 cd robot_arm_monitor
-npm install
+npm ci
 npm start
 ```
 
-## Windows配布物の生成（Phase 5）
+### 実機・制御アプリなしで試す（模擬制御アプリ）
 
-Windows 10/11 x64向けのNSISインストーラを生成できます。
+実機で使うときは制御アプリ（[control_app](../control_app/README.md)）を先に起動します（リポジトリ直下の `start_robot_arm_apps.cmd` で両方起動できます）。実機・制御アプリなしで画面を確かめるときは、模擬制御アプリでノード 0〜5 を模擬できます（本物の制御アプリとは同時に起動できません）。
+
+```powershell
+npm run mock              # 別のターミナルで起動したまま
+npm start
+node test/mock-control-app-server.js 0 1 3   # 模擬するノードを指定する場合
+```
+
+模擬ノードの特徴：ノード 1 は原点・リミット（J10_MODE=2）、ノード 3 はエンコーダ、ノード 2 は通信タイムアウト無効・ソフトリミット無効、
+ノード 4 は移動するたびにセンサとの角度差が増える、ノード 5 は関節 0° 未設定。初回は「設定」タブで論理軸にノード ID を割り当ててください。
+
+## 画面
+
+| タブ | 内容 |
+|------|------|
+| モニタ | 論理軸ごとのカード（状態、関節角度、センサとの差、可動範囲バー、電源・温度、注意表示）とイベント一覧。カードをクリックで軸詳細へ |
+| 軸詳細・操作 | 1軸の全情報（関節・モータ・出力軸センサ）、操作（励磁/脱力/停止/異常解除、ジョグ、角度指定の回転・目標角への移動、ステップ指定、原点復帰、センサから位置合わせ、関節0°設定）、トレンド4種、テレメトリ生値 |
+| 関節検証 | 全軸を1表に並べ、ステップ由来とセンサ由来の関節角度を目視比較。±回転（角度指定／押下中連続）、目標角、位置合わせ、0°設定 |
+| トレンド比較 | 速度・角度差・出力軸角度・電源電圧・基板温度のいずれかを全軸重ねて表示 |
+| 設定 | 軸マッピング（論理軸⇔ノード ID、ギヤ比等を並べて取り違え確認）、ノード設定レジスタの読み書き・保存、関節設定（0°・可動範囲・ソフトリミット）、角度差の警告閾値、テレメトリ CSV 記録、IPC 通信ログ |
+| DH Robot Lab | DH パラメータによる姿勢確認（下記。CAN とは独立のローカル Mock） |
+
+- ヘッダに接続の3段階（制御アプリ／USB-CAN アダプタ／ノード）と ESTOP を常時表示します。上位が未接続のとき下位は「不明」です。
+- 角度の換算は制御アプリが行い、本アプリは受け取った値を表示するだけです。
+- 角度差の警告は、軸が静止中で差が閾値（既定 1.0°）を超えたときだけ出します（表示のみ。動作には影響しません）。
+- 制御アプリが未接続の間は操作と ESTOP を無効化し、カードは「更新停止」と表示します。
+- イベントと操作（コマンドと結果）はユーザーデータの `logs/events_*.csv` に常時記録します。テレメトリの CSV 記録は「設定」タブで開始・停止します。
+
+## 試験
+
+```powershell
+npm test          # main 側ロジック（模擬制御アプリに Named Pipe で接続）＋ DH Lab
+npm run test:ui   # Electron で画面を操作するスモーク試験（模擬制御アプリを内部で起動）
+npm run test:dh-lab-ui
+```
+
+## Windows 配布物
+
+```powershell
+npm run dist      # release/Robot-Arm-Monitor-Setup-<version>.exe
+```
+
+ネイティブ依存（serialport・noble）はなくなったため、配布物の作成にビルドツールは不要です。コード署名は未設定です。
+
+## 旧構成からの変更
+
+旧 SteppingMotorDriver（ESP32-S3）・multi_i2c_bridge 向けの実装（シリアルポート接続、bridge 保守・ギア角度突合、POT 表示、フォルト閾値調整、
+FAULT_TRACE、基板単位ビュー、同期移動）は削除しました。旧設定ファイルの軸マッピングは読み込みません（「設定」タブで割り当て直してください）。
+
+## DH Robot Lab（ローカル・Mock）
+
+既存モニタの「DH Robot Lab」タブで、6軸の Standard DH 姿勢、関節角 q、モーター角、制御値を連動して確認できます。Windows 10/11、Node.js 22 以降を用意してください。
 
 ```powershell
 cd robot_arm_monitor
-npm install
-npm run dist
+npm ci
+npm start
 ```
 
-TypeScriptのビルド後、`release/Robot-Arm-Monitor-Setup-0.1.0.exe`が生成されます。
-`serialport`はN-API対応のWindows x64プリビルドを同梱し、ASAR外へ展開するため、
-Visual Studio Build Toolsを必要とするソース再構築は行いません。インストール先は
-セットアップ画面で変更できます。
+`start_dh_robot_lab.cmd` からも起動できます。開発起動は `npm run dev`、ビルドは `npm run build`、Windows 配布物は `npm run dist` です。通信なしで起動でき、初期モードは必ず Preview、Mock も未接続です。Preview では入力を変えても送信しません。「Mock 接続」と「Armed に切替」は別操作です。Armed 中の変更は 200 ms の送信間隔で Mock に反映し、「Mock へ送信」で即時送信します。Mock のログと最後に送った目標角を現在値として表示します。Mock は実機へ一切出力しません。
 
-アプリアイコンを再生成する場合は次を実行します。
+初期設定は `config/robot-config.json` です。DH の長さは mm、設定角は deg、内部 DH 計算は rad を使います。各軸の `qDeg`、`dh`、`joint`、`motor`、`control` と校正点を JSON 欄で編集して「JSON を適用」を押すと、バージョン、数値範囲、点の並びと制御値の単調性を検証します。設定は「保存」操作で Electron のユーザーデータフォルダ内 `dh-robot-lab.json` に保存します。「JSON 保存」「JSON 読込」で任意のファイルにも出し入れできます。読込と JSON 適用後は Preview に戻り、実機出力許可値は false に戻ります。`control` 値 500～2500 us は**説明用サンプル**で、実機仕様を表していません。
+
+変換式は `motorAngleDeg = motorZeroDeg + direction × gearRatio × (qDeg − jointZeroDeg)`、逆変換は `qDeg = jointZeroDeg + direction × (motorAngleDeg − motorZeroDeg) / gearRatio` です。`motorAngle` と `controlValue` は軸別校正点間を線形補間します。制御値からの逆変換には制御値の厳密な単調性を要求します。範囲外は軸設定の `outOfRange` に従って clamp またはエラーです。計算中は小数を維持し、`integerOutput` の丸めは Mock 送信直前に行います。`thetaFixed` は q のゼロ点と独立です。deg/rad と J0/J1 表示切替は計算結果を変えません。
+
+「DH パラメータ調整」表では、各軸の `d`・`a`（mm）、`alpha`・`thetaFixed`（offset）、`joint zero`・`motor zero`（角度単位は deg/rad 切替に従う）を直接入力できます。変更は即座に検証・適用されて 3D 姿勢と変換行列に反映され、適用時は Preview に戻ります。
+
+- **保存**: Lab での編集（q・DH 値・軸数・関節名の開始番号など）は「保存」を押すまでファイルに書き込まれません。状態表示が「未保存の変更あり」になります。「JSON を適用」「JSON 読込」は即保存されます。
+- **保存時に戻す**: 最後に保存した設定（軸構成を含む）に一括で戻します。保存値から変わった欄は枠が水色になり、ツールチップに保存時の値を表示します。
+- **軸数**: 「＋」「−」で 1〜12 軸に変更できます。追加軸は最後の軸の関節/モーター/校正設定を複製し、DH 値は 0 で始まります。削除は最後の軸から行います。
+- **関節名**: 「関節名」で J0 始まり／J1 始まりを選べます。選択は設定（`jointIndexBase`）として保存されます。
+
+キャンバスを左ドラッグすると視点を回せます。マウスホイールでカーソル位置を中心にズーム（20%〜2000%、「＋」「−」ボタンでも可）、右ドラッグ・Shift+ドラッグ・「←↑↓→」ボタン（Shift+クリックで4倍）・矢印キー（3D 表示をクリックしてから。+/− でズーム、0 でリセット）で表示位置を移動、ダブルクリックか「リセット」で回転・ズーム・移動を初期状態に戻せます。水色が `thetaFixed + q`、破線が `thetaFixed` のみです。各関節の X/Y/Z 軸と終端座標は、横の累積変換行列から描画します。制限に達した値は表に警告を表示します。
+
+### DH 3D シミュレーション（別ウィンドウ）
+
+「3D 姿勢・座標系」パネルの「3D シミュレーション ↗」で、three.js による 3D レンダリングのシミュレーション画面を別ウィンドウで開きます（もう一度押すと既存ウィンドウを前面に出します。メイン画面を閉じると一緒に閉じます）。順運動学は Lab と同じ `shared/dh-lab.ts` を使うため、表示する姿勢はメイン画面の 3D 姿勢・累積変換行列と一致します。
+
+- **連動**: DH パラメータ・軸数・q・Mock/Armed 状態の変更は両画面に即時反映されます（main プロセスが `dh-lab:changed` を他ウィンドウへ配信）。シミュレーション画面の関節スライダーは Lab の q を直接変更します（Armed 中は Mock へ送信）。
+- **ロボットモデル**: Standard DH の幾何から自動生成します。関節 i は座標系 {i} の z 軸まわりの円柱、リンクは O_i →（z_i 方向に d）→（x_{i+1} 方向に a）→ O_{i+1} の 2 本の円柱、先端に簡易グリッパ。可動範囲端の関節は橙、床干渉は赤で表示します。
+- **重ね表示**: 実体 = シミュレーション上のロボット、水色半透明 = Lab の目標姿勢（シミュレーションが追従中のときのみ）、紫半透明 = 実機（CAN ノードのモーター角度、ステップ換算/センサ切替）、灰色 = 固定 θ のみ。座標系・ラベル・EE 軌跡・作業領域（関節範囲内のランダム q による到達点群、高さで色分け）・床/グリッドを個別に切替できます。
+- **動作シミュレーション**: 「速度制限つき補間」では全関節が同時に到達する関節空間の直線補間（最大移動量の関節を設定 deg/s で動かす）で目標へ追従し、「即時」では目標と同じ姿勢を描きます。床の高さ (mm) を設定するとリンク中心線が床より下に入った関節を「床干渉」として警告します。
+- **ウェイポイント**: 現在の Lab 目標 q を記録し、シミュレーション内で順に再生（待機時間・ループ指定可）します。再生は画面内だけで、Lab・Mock・実機へは送信しません。「Lab へ」はその q を Lab の目標に適用します（Preview に戻ります）。ウェイポイントはシミュレーション画面の localStorage に保存されます。
+- **視点**: 左ドラッグ回転、ホイールでズーム、右ドラッグ/Shift+ドラッグで移動、斜視・正面・側面・上面のプリセット。
 
 ```powershell
-npm run build:icon
+npm run test:dh-sim-ui   # SIM_SCREENSHOT=<png パス> を設定するとシミュレーション画面を保存
 ```
 
-配布物にはコンパイル済みの`dist/`と実行時依存だけを含め、`src/`、`test/`、
-`docs/`などの開発用ファイルは含めません。コード署名は未設定のため、Windowsによって
-未署名アプリの警告が表示される場合があります。
-
-Phase 6で追加した`@stoprocent/noble`のWinRT N-APIプリビルドもASAR外へ展開します。
-Phase 6時点の配布物によるBLE実機検証は未実施です。制御アプリIPC、統合ダッシュボード
-などを追加した後の最終パッケージ化はPhase 10で別途行います。
-
-画面のポート一覧では USB VID `2e8a` を bridge 候補として表示します。候補以外も
-手動指定できますが、接続の確定には常に次の応答が必要です。
-
-```text
-IDENTITY product=multi_i2c_bridge id=<16桁の16進ID> protocol=1
-```
-
-接続後、送信した `identity` / `status` と受信した全行が時刻付きでログ表示されます。
-複数のbridgeを接続した場合は「接続中の基板」から表示対象を切り替えます。
-
-## SteppingMotorDriver BLE接続
-
-BLE Centralには
-[`@stoprocent/noble`](https://github.com/stoprocent/noble) 2.5系を採用しています。
-旧`noble`本家や`noble-uwp`と比べて現在も更新され、TypeScript型、Windows 10/11の
-WinRT binding、Service UUIDスキャンフィルタ、GATT Read/Notify、N-APIプリビルドを
-提供しており、ElectronメインプロセスにBLE処理を閉じ込められるためです。
-
-Windowsではライブラリに明示的なpair/bond APIがないため、LE Secure Connections +
-Just Worksの初回ペアリングをWindows標準UIに委譲します。
-
-1. Windowsの「設定 > Bluetoothとデバイス > デバイスの追加 > Bluetooth」で
-   `SMD-<board_id>`を選択し、ペアリングします。
-2. 本アプリの「SteppingMotorDriver BLE」で「BLEをスキャン」を押します。
-3. 候補の「接続」を押します。アプリはAdvertisingのService UUIDで一次分類した後、
-   暗号化されたDevice Infoを読み、`product=stepping_motor_driver`とboard IDを検証します。
-4. 接続後はAxis Status、Power/ADC、Fault Info、Gear Angleの初期値を読み、Notifyを送受信ログと
-   基板パネルに表示します。ボンディング済みならWindowsが保存した鍵で再接続します。
-
-正式なテレメトリService UUIDはファームウェア実装と同じ
-`7c9e1000-6a3d-4b89-a712-5f4e8d2c0100`です。Device Info/Axis Status/
-Power/ADC/Fault Info/Gear Angleには末尾系列`1001`〜`1005`を使用します。
-
-BLEアダプタは読み取り専用です。GATTへのアプリデータ書き込みやENABLE/MOVE/JOG/
-ESTOP等のコマンド経路はなく、`sendCommand`/`executeCommand`を呼ぶと例外になります。
-Notify有効化に必要なCCCD操作だけをBLEライブラリへ委ねます。
-
-## 制御アプリIPCとモーション操作
-
-起動時からWindows Named Pipe `\\.\pipe\robotarm-control-app`への接続を試み、切断中は
-3秒間隔で自動再接続します。制御アプリが未起動または切断中の場合、「モーション制御」
-パネルはESTOPを含めて全てグレーアウトします。これはBLEへ書き込みを迂回させないための
-仕様であり、制御アプリが応答不能な場合は本アプリからESTOPできない点が残存リスクです。
-
-操作前に「軸マッピング設定」で論理軸へMotor基板とローカル軸（0〜2）を割り当てて
-保存してください。ENABLE/DISABLE、STOP、STOP_FREE、CLEAR_FAULT、HOME、押下中ジョグ、
-MOVE、MOVETOは選択した論理軸を基板IDとローカル軸へ変換して送信します。SYNC_MOVEは
-同じMotor基板に割り当てた2〜3軸だけをまとめて送信できます。制御アプリのERR応答は
-エラーコードとメッセージを変換せず表示します。ESTOP結果は基板ごとの成功・失敗として
-表示します。
-
-### モック制御アプリでの確認
-
-制御アプリ本体は未実装のため、別ターミナルでモックIPCサーバを起動して確認できます。
+「Emergency Stop」は Lab の予約送信を消し、Armed を解除し、Mock に停止を記録します。「停止解除」後も Preview のままです。切断時も Preview へ戻ります。既存のモーション制御タブは従来どおり別の制御アプリへ中継します。Lab からその経路へ指令は送られません。
 
 ```powershell
-cd robot_arm_monitor
-node test/mock-control-app-server.js
+npm run test:dh-lab
+npm run test:dh-lab-ui
 ```
 
-その状態で`npm start`を実行すると操作パネルが有効になります。モックは通常コマンドに
-`OK`、MOVETOの値`-999`に`E006 SOFT_LIMIT`、ESTOPに成功1基板・
-`NOT_CONNECTED`失敗1基板を返します。HOME後には`HOME_DONE`イベントも通知します。
+実機接続機能は未実装です。`src/main/dh-lab-service.ts` の `MotorDriver` インターフェースと `HardwareMotorDriver` を拡張点とし、通信方式（USB Serial / I2C / SPI 等）、パケット形式、軸 ID 対応、校正値、速度・加速度制限、停止動作、切断時のフェイルセーフ、実測値の取得方法を確定してから実装してください。実機出力を有効にする前に、各軸の方向・減速比・機械ゼロ、可動範囲、校正点と単位、ドライバ側の非常停止、物理的な可動範囲と周囲の安全を確認してください。
 
-接続、コマンド応答、エラー透過、非同期イベント、ESTOP集約、切断後の自動再接続は次の
-スモークテストで一括確認できます。
-
-```powershell
-npm run test:phase7
-```
-
-実際の制御アプリとの結合テストは、制御アプリが未実装のため未実施です。
-
-## Bridgeパラメータ比較
-
-bridge接続後、「Bridge パラメータ横断比較」に各基板の`config`応答を並べて表示します。
-「config を再取得」を押すと、接続中の全bridgeから次の実効値を読み直します。
-
-- `angle_src`
-- `poll_period_ms`
-- `status_decim`
-- `as5600_conf`
-- `ch_enable`
-- `dir_config`
-- `dir_applied`
-
-この画面は読み取り専用です。プロトコルに存在しない設定変更コマンドは送信しません。
-`ch_enable`と`dir_config`は集約ビット値として表示し、チャンネル別の変更は従来どおり
-「Bridge 保守コマンド」から行います。
-
-## CSVログ記録
-
-1. 記録対象のbridgeを接続します。
-2. 「保存先を選んで開始」を押し、CSVファイルの保存先を選択します。
-3. 記録終了時に「ログ記録を停止」を押します。
-
-既定の記録周期は1000msです。記録中は接続中の全bridgeについて`status`、`channels`、
-`master`を取得し、チャンネル0〜5を1行ずつCSVへ追記します。列はISO8601時刻、基板ID、
-チャンネル番号、`PRESENT`/`ENABLE`/`OK`、`ANGLE`/`DEGREE`、`AGC`、
-`READ_OK`/`READ_ERR`、`FAULT`/`CH_FAULT`、`last_activity_ms`です。
-
-既定ファイル名は`bridge_log_YYYYMMDD_HHMMSS.csv`です。記録中に1枚のbridgeが切断
-された場合、その基板の記録だけを停止し、接続中の他基板は継続します。ファイル書き込みに
-失敗した場合は記録を停止し、画面にエラーを表示します。
-
-「送受信ログ」の「CSVエクスポート」では、メインプロセスが保持している時刻付きTX/RX/
-systemログを`bridge_raw_log_YYYYMMDD_HHMMSS.csv`として保存できます。
-
-## 軸マッピング
-
-1. 使用するbridgeを接続します。
-2. 「軸マッピング設定」でAxis 1〜12の表示名を入力します。
-3. Motor基板・ローカル軸とBridge基板・ローカルCH（0〜2）を選択します。
-4. bridge直接角度へSteppingMotorDriverと同じ補正を適用するため、Gear DIRとOffsetを設定します。
-5. 必要に応じて基板表示名を入力します。
-6. 「マッピングを保存」を押します。
-
-設定はCOM番号ではなく基板固有IDをキーとして`electron-store`へ保存されるため、
-USB接続位置やCOM番号が変わっても引き継がれます。同じbridgeの同じCHを複数の
-論理軸へ割り当てることはできません。
-
-## Bridge保守操作
-
-接続中の基板を選択し、「Bridge 保守コマンド」から次の操作を実行できます。
-
-- `fault clear`
-- `rescan`
-- `ch <0..5> enable|disable`
-- `ch <0..5> dir <0|1>`
-- `mux reset`
-- `reboot`
-
-任意のコマンド文字列は送信できません。`ch dir`、`mux reset`、`reboot` は実行前に
-確認ダイアログを表示します。コマンド送信後はbridgeからの`OK`または`ERR`を待ち、
-結果を画面と送受信ログへ表示します。`rescan`と`mux reset`は受付応答だけで成功扱いにせず、
-`status`の`cmd`がBUSYからIDLEへ戻るまで確認します。
-
-## Phase 9 までの範囲
-
-- Electron + TypeScriptによる開発実行
-- `DeviceAdapter`共通インタフェース
-- 複数`multi_i2c_bridge`の個別接続・切断・表示切替
-- `identity`検証、単発`status`取得、基板別送受信ログ
-- 最大12軸の動的マッピングと基板ラベルの永続化
-- bridge保守コマンドの型付きIPC、応答確認、基板別操作UI
-- チャンネル別enable/disable・DIR設定と危険操作の確認ダイアログ
-- bridgeの読み取り専用`config`取得と複数基板の横断比較
-- bridgeの`status`/`channels`/`master`定期スナップショットCSV記録
-- 時刻付き送受信ログのCSVエクスポート
-- SteppingMotorDriverのBLEスキャン、候補選択、単一基板接続
-- Device Infoによる識別確定とAxis Status/Power/Fault InfoのRead・Notify
-- Windows標準UIへ委譲したJust Worksペアリングとボンディング済み再接続
-- USB/BLEアダプタを同じ`DeviceAdapter`として管理
-- BLE書き込みコマンドを持たない読み取り専用設計
-- Windows Named Pipeによる制御アプリIPCクライアントと切断時の自動再接続
-- 論理軸から基板ID・ローカル軸への変換を伴うモーションコマンド中継
-- ジョグ、MOVE、MOVETO、同一基板SYNC_MOVE、基板別ESTOP結果表示
-- 制御アプリ未接続時の操作パネル無効化と非同期制御イベント表示
-- 動的な`RobotArmSnapshot`合成と論理軸横断サマリー
-- 軸詳細のモーター／ギア診断表示と基板単位の生データビュー
-- Gear Angle BLE Read/Notifyとbridge直接角度の補正付き突合
-- `IDLE`時限定・1.0°閾値・0/360°境界対応のギア角度警告
-- ヘッダー常設の全基板ESTOP集約ボタン
-- uPlotによる軸詳細5チャート（速度、位置/エンコーダ、偏差、電流/電圧、ギア角度）
-- 速度・偏差・電流・電圧・ギア角度差分を選べる最大12軸の横断比較
-- 10/30/60/300秒幅、一時停止、カーソル確認、ギア差分閾値ライン
-
-Phase 10の最終パッケージ化は未実装です。
-
-Phase 8の合成ロジックは`npm run test:phase8`、Phase 9のトレンドバッファと画面契約は
-`npm run test:phase9`で確認できます。
-
-## 接続できない場合
-
-`Access denied`と表示された場合は、同じCOMポートを別のモニタアプリ、
-シリアルターミナル、または以前起動した本アプリが使用しています。該当アプリを
-閉じてから「ポートを再読込」し、再度接続してください。
-
-BLE接続で`Access denied`、`Unreachable`、暗号化・認証関連のエラーが表示された場合は、
-Windows標準UIで`SMD-<board_id>`を一度削除して再ペアリングし、本アプリで再スキャンして
-ください。Bluetoothがオフ、未対応、または許可されていない場合も、スキャンエラーを
-画面に表示し、アプリ全体は終了しません。

@@ -1,86 +1,57 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
-  BoardStatus,
-  BridgeConfigRefreshResult,
-  BridgeLoggingState,
-  BridgeMaintenanceRequest,
-  BridgeMaintenanceResult,
-  ConnectResult,
-  ControlCommandRequest,
-  ControlEvent,
+  CommandRequest,
   CommandResult,
-  DeviceSnapshot,
-  CsvExportResult,
   EstopResult,
-  FaultTraceCapture,
-  MappingSettings,
-  PortInfo,
-  RobotArmSnapshot,
-  SyncMoveAxisRequest
+  IpcLogEntry,
+  MonitorEvent,
+  MonitorSettings,
+  MonitorSnapshot,
+  NodeConnection,
+  TelemetryLogState
 } from "../shared/types";
 
+function subscribe<T>(channel: string, callback: (value: T) => void): () => void {
+  const listener = (_event: Electron.IpcRendererEvent, value: T) => callback(value);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
 contextBridge.exposeInMainWorld("robotArmApi", {
-  listPorts: (): Promise<PortInfo[]> => ipcRenderer.invoke("ports:list"),
-  connect: (port: PortInfo): Promise<ConnectResult> => ipcRenderer.invoke("device:connect", port),
-  disconnect: (boardId: string): Promise<void> => ipcRenderer.invoke("device:disconnect", boardId),
-  executeBridgeMaintenance: (
-    boardId: string,
-    request: BridgeMaintenanceRequest
-  ): Promise<BridgeMaintenanceResult> => ipcRenderer.invoke("bridge:maintenance", boardId, request),
-  refreshBridgeConfigs: (): Promise<BridgeConfigRefreshResult[]> =>
-    ipcRenderer.invoke("bridge:config:refresh"),
-  getBridgeLoggingState: (): Promise<BridgeLoggingState> =>
-    ipcRenderer.invoke("bridge:logging:state"),
-  startBridgeLogging: (): Promise<BridgeLoggingState> =>
-    ipcRenderer.invoke("bridge:logging:start"),
-  stopBridgeLogging: (): Promise<BridgeLoggingState> =>
-    ipcRenderer.invoke("bridge:logging:stop"),
-  exportRawLogs: (): Promise<CsvExportResult> =>
-    ipcRenderer.invoke("bridge:raw-log:export"),
-  getMappingSettings: (): Promise<MappingSettings> => ipcRenderer.invoke("mapping:get"),
-  saveMappingSettings: (settings: MappingSettings): Promise<MappingSettings> => ipcRenderer.invoke("mapping:set", settings),
-  getControlConnectionState: (): Promise<boolean> => ipcRenderer.invoke("control:state"),
-  sendControlCommand: (request: ControlCommandRequest): Promise<CommandResult> =>
-    ipcRenderer.invoke("control:command", request),
-  sendSyncMove: (requests: SyncMoveAxisRequest[]): Promise<CommandResult> =>
-    ipcRenderer.invoke("control:sync-move", requests),
+  dhLabState: () => ipcRenderer.invoke("dh-lab:state"),
+  dhLabEdit: (index: number, source: string, value: number) => ipcRenderer.invoke("dh-lab:edit", index, source, value),
+  dhLabReplace: (config: unknown, save?: boolean) => ipcRenderer.invoke("dh-lab:replace", config, save === true),
+  dhLabSave: () => ipcRenderer.invoke("dh-lab:save"),
+  dhLabImport: () => ipcRenderer.invoke("dh-lab:import"),
+  dhLabExport: () => ipcRenderer.invoke("dh-lab:export"),
+  dhLabConnect: () => ipcRenderer.invoke("dh-lab:connect"),
+  dhLabDisconnect: () => ipcRenderer.invoke("dh-lab:disconnect"),
+  dhLabArm: () => ipcRenderer.invoke("dh-lab:arm"),
+  dhLabDisarm: () => ipcRenderer.invoke("dh-lab:disarm"),
+  dhLabSend: () => ipcRenderer.invoke("dh-lab:send"),
+  dhLabEstop: () => ipcRenderer.invoke("dh-lab:estop"),
+  dhLabClearStop: () => ipcRenderer.invoke("dh-lab:clear-stop"),
+  dhLabActual: (source: string) => ipcRenderer.invoke("dh-lab:actual", source),
+  dhLabAdoptActual: (source: string) => ipcRenderer.invoke("dh-lab:adopt-actual", source),
+  dhLabZeroFromActual: (source: string) => ipcRenderer.invoke("dh-lab:zero-from-actual", source),
+  /** 他ウィンドウでの DH Lab 変更通知（メイン画面 ↔ 3D シミュレーション画面の連動） */
+  onDhLabChanged: (callback: (state: unknown) => void) => subscribe("dh-lab:changed", callback),
+  openSimWindow: (): Promise<void> => ipcRenderer.invoke("sim:open"),
+
+  getSnapshot: (): Promise<MonitorSnapshot> => ipcRenderer.invoke("monitor:snapshot"),
+  getNodes: (): Promise<Array<NodeConnection & { settings?: Record<string, number> }>> => ipcRenderer.invoke("monitor:nodes"),
+  getSettings: (): Promise<MonitorSettings> => ipcRenderer.invoke("settings:get"),
+  saveSettings: (value: MonitorSettings): Promise<MonitorSettings> => ipcRenderer.invoke("settings:set", value),
+  sendCommand: (request: CommandRequest): Promise<CommandResult> => ipcRenderer.invoke("control:command", request),
+  refreshNode: (axisId: number): Promise<void> => ipcRenderer.invoke("control:refresh-node", axisId),
   sendEstop: (): Promise<EstopResult> => ipcRenderer.invoke("control:estop"),
-  getRobotArmSnapshot: (): Promise<RobotArmSnapshot> => ipcRenderer.invoke("robot-arm:snapshot"),
-  getControlAppBoards: (): Promise<BoardStatus[]> => ipcRenderer.invoke("control:boards"),
-  onDeviceUpdate: (callback: (snapshot: DeviceSnapshot) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, snapshot: DeviceSnapshot) => callback(snapshot);
-    ipcRenderer.on("device:update", listener);
-    return () => ipcRenderer.removeListener("device:update", listener);
-  },
-  onBridgeLoggingUpdate: (callback: (state: BridgeLoggingState) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, state: BridgeLoggingState) => callback(state);
-    ipcRenderer.on("bridge:logging:update", listener);
-    return () => ipcRenderer.removeListener("bridge:logging:update", listener);
-  },
-  onControlConnectionChanged: (callback: (connected: boolean) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, connected: boolean) => callback(connected);
-    ipcRenderer.on("control:connection-changed", listener);
-    return () => ipcRenderer.removeListener("control:connection-changed", listener);
-  },
-  onControlEvent: (callback: (event: ControlEvent) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, controlEvent: ControlEvent) =>
-      callback(controlEvent);
-    ipcRenderer.on("control:event", listener);
-    return () => ipcRenderer.removeListener("control:event", listener);
-  },
-  onRobotArmUpdate: (callback: (snapshot: RobotArmSnapshot) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, snapshot: RobotArmSnapshot) => callback(snapshot);
-    ipcRenderer.on("robot-arm:update", listener);
-    return () => ipcRenderer.removeListener("robot-arm:update", listener);
-  },
-  onControlAppBoardsChanged: (callback: (boards: BoardStatus[]) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, boards: BoardStatus[]) => callback(boards);
-    ipcRenderer.on("control:boards-changed", listener);
-    return () => ipcRenderer.removeListener("control:boards-changed", listener);
-  },
-  onFaultTrace: (callback: (capture: FaultTraceCapture) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, capture: FaultTraceCapture) => callback(capture);
-    ipcRenderer.on("control:fault-trace", listener);
-    return () => ipcRenderer.removeListener("control:fault-trace", listener);
-  }
+  setTelemetryFrameLog: (enabled: boolean): Promise<void> => ipcRenderer.invoke("log:telemetry-frames", enabled),
+  getCsvState: (): Promise<TelemetryLogState> => ipcRenderer.invoke("log:csv-state"),
+  startCsv: (): Promise<TelemetryLogState> => ipcRenderer.invoke("log:csv-start"),
+  stopCsv: (): Promise<TelemetryLogState> => ipcRenderer.invoke("log:csv-stop"),
+  getEventLogFile: (): Promise<string> => ipcRenderer.invoke("log:event-file"),
+
+  onSnapshot: (callback: (snapshot: MonitorSnapshot) => void) => subscribe("monitor:update", callback),
+  onEvent: (callback: (event: MonitorEvent) => void) => subscribe("monitor:event", callback),
+  onLog: (callback: (entry: IpcLogEntry) => void) => subscribe("monitor:log", callback)
 });

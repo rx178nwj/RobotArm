@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>DH 3D シミュレーション - Robot Arm Monitor</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="sim.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "../../node_modules/three/build/three.module.js",
+      "three/addons/": "../../node_modules/three/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body class="sim-body">
+  <header class="sim-header">
+    <div class="brand">
+      <p class="eyebrow">ROBOTARM2 · STANDARD DH · 3D</p>
+      <h1>DH 3D シミュレーション</h1>
+    </div>
+    <div class="sim-header-state">
+      <span id="sim-lab-state" class="state">Lab: —</span>
+      <span id="sim-motion-state" class="state">—</span>
+      <span id="sim-floor-state" class="state">床干渉: —</span>
+    </div>
+  </header>
+
+  <main class="sim-layout">
+    <section class="sim-stage">
+      <div class="sim-toolbar">
+        <span>視点</span>
+        <button class="small" data-camera="iso">斜視</button>
+        <button class="small" data-camera="front">正面 (−Y)</button>
+        <button class="small" data-camera="side">側面 (+X)</button>
+        <button class="small" data-camera="top">上面</button>
+        <span class="sim-sep"></span>
+        <label class="check"><input type="checkbox" data-toggle="target" checked> 目標 (Lab)</label>
+        <label class="check"><input type="checkbox" data-toggle="actual" checked> 実機</label>
+        <label class="check"><input type="checkbox" data-toggle="fixed"> 固定 θ</label>
+        <label class="check"><input type="checkbox" data-toggle="frames" checked> 座標系</label>
+        <label class="check"><input type="checkbox" data-toggle="labels" checked> ラベル</label>
+        <label class="check"><input type="checkbox" data-toggle="trail" checked> 軌跡</label>
+        <label class="check"><input type="checkbox" data-toggle="workspace"> 作業領域</label>
+        <label class="check"><input type="checkbox" data-toggle="floor" checked> 床・グリッド</label>
+      </div>
+      <div id="sim-viewport" class="sim-viewport" tabindex="0" aria-label="ロボットの 3D シミュレーション表示"></div>
+      <p class="control-help">左ドラッグ: 回転 · ホイール: ズーム · 右ドラッグ / Shift+左ドラッグ: 移動。実体（青灰）= シミュレーション上のロボット、水色の半透明 = Lab の目標姿勢、紫の半透明 = 実機（CAN ノードのモーター角度）、灰色 = 固定 θ のみ。座標系は X 赤 · Y 緑 · Z 青。</p>
+    </section>
+
+    <aside class="sim-side">
+      <section class="panel">
+        <div class="panel-title"><h2>関節角 q（Lab と連動）</h2><span id="sim-unit-note" class="state">deg</span></div>
+        <p class="control-help">スライダーは DH Robot Lab の q を直接変更します（メイン画面の表・3D 姿勢にも即時反映）。Lab が Armed のときは Mock へ送信されます。</p>
+        <div id="sim-joints" class="sim-joints"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-title"><h2>動作シミュレーション</h2></div>
+        <div class="sim-form">
+          <label>追従 <select id="sim-follow"><option value="trajectory">速度制限つき補間</option><option value="instant">即時</option></select></label>
+          <label>関節速度 <input id="sim-speed" type="number" min="1" max="720" step="1" value="60"> deg/s</label>
+          <label>床の高さ <input id="sim-floor" type="number" step="1" value="0"> mm</label>
+        </div>
+        <p class="control-help">全関節が同時に到達するよう、最も移動量の大きい関節を設定速度で動かす関節空間の直線補間です。</p>
+        <div class="ctl-row"><button id="sim-trail-clear" class="small">軌跡クリア</button><button id="sim-workspace-sample" class="small">作業領域を再計算</button><label>点数 <input id="sim-workspace-count" type="number" min="200" max="20000" step="100" value="4000"></label></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-title"><h2>ウェイポイント</h2></div>
+        <p class="control-help">現在の Lab 目標 q を記録し、シミュレーション内で順に再生します（再生は画面内のみで Lab・Mock・実機へは送信しません）。「Lab へ」は q を Lab に適用します（Preview に戻ります）。</p>
+        <div class="ctl-row"><button id="sim-wp-add">現在の q を記録</button><button id="sim-wp-play">再生</button><button id="sim-wp-stop">停止</button><label class="check"><input id="sim-wp-loop" type="checkbox"> ループ</label><label>待機 <input id="sim-wp-dwell" type="number" min="0" max="10000" step="100" value="300"> ms</label></div>
+        <ol id="sim-wp-list" class="sim-wp-list"></ol>
+      </section>
+
+      <section class="panel">
+        <div class="panel-title"><h2>実機・状態</h2></div>
+        <div class="sim-form">
+          <label>実機角度 <select id="sim-actual-source"><option value="step">ステップ換算 (posDeg)</option><option value="sensor">センサ (shaftDeg)</option><option value="off">表示しない</option></select></label>
+        </div>
+        <pre id="sim-info" class="sim-info"></pre>
+        <p id="sim-message" class="message" aria-live="polite"></p>
+      </section>
+    </aside>
+  </main>
+
+  <script>var exports = {};</script>
+  <script src="../shared/dh-lab.js"></script>
+  <script>window.dhLab = exports;</script>
+  <script src="dh-sim.js"></script>
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+    DhSim.start(THREE, OrbitControls).catch(error => {
+      const node = document.getElementById("sim-message");
+      node.textContent = `起動に失敗: ${error && error.message ? error.message : error}`;
+      node.className = "message error";
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,38 @@
+/* DH 3D シミュレーション（別ウィンドウ）。共通部品は styles.css を使う。 */
+.sim-body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+.sim-header { padding: 10px 20px; }
+.sim-header h1 { font-size: 19px; }
+.sim-header-state { display: flex; gap: 8px; flex-wrap: wrap; flex: 1; justify-content: flex-end; }
+.state.sim-ok { color: var(--ok); border-color: var(--ok); }
+.state.sim-warn { color: var(--warn); border-color: var(--warn); }
+.state.sim-bad { color: #fff; background: #c83f56; border-color: #ff6262; }
+
+.sim-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 390px; gap: 12px; padding: 12px; }
+.sim-stage { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.sim-toolbar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-bottom: 8px; color: #aab7ca; font-size: 12px; }
+.sim-sep { width: 1px; height: 18px; background: var(--line); }
+.sim-viewport { position: relative; flex: 1; min-height: 300px; border: 1px solid #304058; border-radius: 10px; overflow: hidden; background: #0b1422; outline: none; }
+.sim-viewport canvas { display: block; width: 100%; height: 100%; }
+.sim-stage .control-help { margin: 8px 0 0; }
+
+.sim-side { overflow-y: auto; display: grid; gap: 12px; align-content: start; padding-right: 2px; }
+.sim-side .panel { padding: 12px; }
+.sim-form { display: grid; gap: 8px; margin-bottom: 8px; }
+.sim-form label, .sim-side .ctl-row label:not(.check) { display: flex; gap: 6px; align-items: center; font-size: 12px; color: #aab7ca; }
+.sim-form select { flex: 1; }
+.sim-form input[type=number], .sim-side .ctl-row input[type=number] { width: 84px; padding: 5px 7px; }
+
+.sim-joints { display: grid; gap: 4px; }
+.sim-joint { display: grid; grid-template-columns: 34px 1fr 74px; gap: 8px; align-items: center; font-size: 12px; }
+.sim-joint b { color: #83deda; font-family: Consolas, monospace; }
+.sim-joint input[type=range] { width: 100%; padding: 0; }
+.sim-joint input[type=number] { width: 74px; padding: 4px 6px; font-size: 12px; }
+.sim-joint.limit b { color: var(--warn); }
+.sim-joint small { grid-column: 2 / 4; margin-top: -4px; font: 10px Consolas, monospace; }
+
+.sim-wp-list { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; max-height: 220px; overflow-y: auto; }
+.sim-wp-list li { display: flex; gap: 6px; align-items: center; padding: 5px 7px; border: 1px solid var(--line); border-radius: 7px; font: 11px Consolas, monospace; color: #b8cad8; }
+.sim-wp-list li span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sim-wp-list li.active { border-color: var(--accent); color: var(--accent); }
+.sim-wp-list li.empty { color: var(--muted); font-family: inherit; }
+.sim-info { margin: 4px 0 0; font: 11px/1.5 Consolas, monospace; color: #b8cad8; white-space: pre-wrap; background: #0c1522; border-radius: 8px; padding: 8px; }
