@@ -15,6 +15,8 @@ namespace DhSim {
   type Config = import("../shared/dh-lab").LabConfig;
   type Pose = import("../shared/dh-lab").Pose;
   type ActualPose = import("../shared/dh-lab").ActualPose;
+  type Matrix = import("../shared/dh-lab").Matrix;
+  type RateResult = import("../shared/dh-lab").ResolvedRateResult;
   type Api = Window["robotArmApi"];
   interface Waypoint { name: string; q: number[] }
 
@@ -22,10 +24,11 @@ namespace DhSim {
   let api: Api;
   let state: State;
   let actual: ActualPose | null = null;
-  let actualSource: "step" | "sensor" | "off" = "step";
+  /** "sensor" = 0 位置設定済みの関節角度（センサ）で実機姿勢を描く */
+  let actualSource: "sensor" | "off" = "sensor";
   /** シミュレーション上のロボットの関節角 [deg]（目標へ速度制限つきで追従） */
   let simQ: number[] = [];
-  let follow: "trajectory" | "instant" = "trajectory";
+  let follow: "trajectory" | "instant" | "jacobian" = "trajectory";
   let speedDegS = 60;
   let floorZ = 0;
   // ウェイポイント再生（画面内のみ。Lab・Mock・実機へは送らない）
@@ -33,6 +36,19 @@ namespace DhSim {
   let playIndex = -1;
   let playDwellUntil = 0;
   const WP_KEY = "dh-sim-waypoints";
+  // ヤコビ行列による手先目標追従（画面内のみ。Lab・Mock・実機へは送らない）
+  const ik = {
+    source: "manual" as "manual" | "lab",
+    /** 手動目標（XYZ [mm]・RPY [deg] ZYX）。null なら最初に現在の手先で初期化 */
+    target: null as { xyz: number[]; rpy: number[] } | null,
+    orientation: true, gain: 3, maxLinearMmS: 150, maxAngularDegS: 90, dampingMm: 10,
+    result: null as RateResult | null,
+    converged: false, stalled: false,
+    /** 停滞判定: これまでの最小誤差（mm 換算）と、それを更新した時刻 */
+    bestError: Infinity, improvedAt: 0
+  };
+  const resetIkProgress = (): void => { ik.converged = ik.stalled = false; ik.bestError = Infinity; ik.improvedAt = 0; };
+  const IK_POS_TOL_MM = 0.5, IK_ORI_TOL_DEG = 0.2;
   const show = { target: true, actual: true, fixed: false, frames: true, labels: true, trail: true, workspace: false, floor: true };
 
   const element = <E extends HTMLElement>(id: string): E => document.getElementById(id) as E;
@@ -225,6 +241,8 @@ namespace DhSim {
   let floorGroup: Group;
   let sun: import("three").DirectionalLight;
   let trail: import("three").Line;
+  /** ヤコビ制御の手先目標マーカー（座標軸 + 球。matrix は目標姿勢 × 半径スケール） */
+  let targetMarker: Group;
   let trailCount = 0;
   const TRAIL_MAX = 4000;
   let workspace: import("three").Points | null = null;
@@ -263,6 +281,22 @@ namespace DhSim {
     actualModel = new RobotModel({ color: 0xe49cff, opacity: 0.32, ghost: true });
     fixedModel = new RobotModel({ color: 0x8090a8, opacity: 0.18, ghost: true });
     scene.add(fixedModel.group, actualModel.group, targetModel.group, simModel.group);
+    targetMarker = new T.Group();
+    targetMarker.matrixAutoUpdate = false;
+    targetMarker.visible = false;
+    {
+      const geometry = new T.BufferGeometry();
+      geometry.setAttribute("position", new T.Float32BufferAttribute([0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 4], 3));
+      geometry.setAttribute("color", new T.Float32BufferAttribute([1, 0.45, 0.5, 1, 0.45, 0.5, 0.4, 0.9, 0.6, 0.4, 0.9, 0.6, 0.4, 0.7, 1, 0.4, 0.7, 1], 3));
+      const axes = new T.LineSegments(geometry, new T.LineBasicMaterial({ vertexColors: true, depthTest: false, transparent: true }));
+      axes.renderOrder = 12;
+      const ball = new T.Mesh(new T.SphereGeometry(0.8, 20, 14), new T.MeshBasicMaterial({ color: 0xffd479, transparent: true, opacity: 0.85, depthTest: false }));
+      ball.renderOrder = 12;
+      const ring = new T.Mesh(new T.TorusGeometry(1.6, 0.12, 8, 40), new T.MeshBasicMaterial({ color: 0xffd479, transparent: true, opacity: 0.6, depthTest: false }));
+      ring.renderOrder = 12;
+      targetMarker.add(axes, ball, ring);
+    }
+    scene.add(targetMarker);
     const trailGeometry = new T.BufferGeometry();
     trailGeometry.setAttribute("position", new T.BufferAttribute(new Float32Array(TRAIL_MAX * 3), 3));
     trailGeometry.setDrawRange(0, 0);
@@ -387,6 +421,35 @@ namespace DhSim {
     return labQ();
   }
 
+  /** ヤコビ制御の手先目標（4×4）。ウェイポイント再生中はその q の手先姿勢 */
+  function ikTargetMatrix(): Matrix {
+    const n = state.config.axes.length;
+    if (playIndex >= 0 && waypoints[playIndex]) return window.dhLab.pose(state.config, false, currentTarget()).matrices[n];
+    if (ik.source === "lab" || !ik.target) return state.commanded.matrices[n];
+    return window.dhLab.matrixFromXyzRpy(ik.target.xyz, ik.target.rpy);
+  }
+  function setIkTarget(xyz: number[], rpy: number[]): void {
+    ik.target = { xyz: [...xyz], rpy: [...rpy] };
+    resetIkProgress();
+    renderIkInputs();
+  }
+  function setIkTargetFromEe(): void {
+    const m = window.dhLab.pose(state.config, false, simQ).matrices[state.config.axes.length];
+    setIkTarget([m[3], m[7], m[11]], window.dhLab.rpyFromMatrix(m));
+  }
+  /** 目標入力欄: 手動なら ik.target、Lab 目標なら Lab の手先姿勢を表示（編集不可） */
+  function renderIkInputs(): void {
+    if (!state) return;
+    const m = ikTargetMatrix();
+    const values = ik.source === "manual" && ik.target && playIndex < 0 ? [...ik.target.xyz, ...ik.target.rpy] : [m[3], m[7], m[11], ...window.dhLab.rpyFromMatrix(m)];
+    document.querySelectorAll<HTMLInputElement>("[data-ik-field]").forEach(input => {
+      const i = Number(input.dataset.ikField);
+      input.disabled = ik.source !== "manual";
+      if (document.activeElement !== input) input.value = fmt(values[i], i < 3 ? 1 : 2);
+    });
+    document.querySelectorAll<HTMLButtonElement>("[data-ik-jog], #sim-ik-from-ee").forEach(b => { b.disabled = ik.source !== "manual"; });
+  }
+
   // ---------------------------------------------------------------- UI
   let sliderTimer: number | undefined;
   function renderJoints(rebuild: boolean): void {
@@ -431,6 +494,8 @@ namespace DhSim {
     rebuildEnvironment();
     renderJoints(axisCountChanged || labelChanged);
     if (show.workspace) sampleWorkspace();
+    if (ik.source === "lab") { resetIkProgress(); }
+    renderIkInputs();
     const lab = element("sim-lab-state");
     lab.textContent = `Lab: ${state.mode} · ${state.connected ? "Mock 接続中" : "Mock 未接続"}${state.estopped ? " · STOP" : ""}${state.dirty ? " · 未保存" : ""}`;
     lab.className = state.estopped ? "state sim-bad" : state.mode === "Armed" ? "state sim-warn" : "state";
@@ -440,7 +505,7 @@ namespace DhSim {
     if (actualSource === "off" || actualBusy || document.hidden || !state) return;
     actualBusy = true;
     const source = actualSource;
-    void api.dhLabActual(source).then(result => { if (source === actualSource) actual = result; })
+    void api.dhLabActual().then(result => { if (source === actualSource) actual = result; })
       .catch(() => { actual = null; })
       .finally(() => { actualBusy = false; });
   }
@@ -456,12 +521,44 @@ namespace DhSim {
     renderer.render(scene, camera);
     requestAnimationFrame(frame);
   }
+  const orientationScale = (): number => Math.max(50, reach(state.config) * 0.2);
+  const singularThreshold = (): number => Math.max(1, reach(state.config) * 0.05);
+  /**
+   * ヤコビ行列（Resolved-Rate 制御・減衰最小二乗法）で simQ を手先目標へ近づける。
+   * 大きな dt は 20 ms 以下に分割して積分する。
+   */
+  function stepJacobian(target: Matrix, dt: number, now: number): void {
+    let left = dt;
+    while (left > 1e-6) {
+      const h = Math.min(0.02, left);
+      left -= h;
+      const result = window.dhLab.resolvedRateStep(state.config, simQ, target, {
+        dt: h, gain: ik.gain, maxLinearMmS: ik.maxLinearMmS, maxAngularDegS: ik.maxAngularDegS, maxJointDegS: speedDegS,
+        orientation: ik.orientation, orientationScaleMm: orientationScale(), dampingMm: ik.dampingMm, singularThresholdMm: singularThreshold()
+      });
+      ik.result = result;
+      ik.converged = result.positionErrorMm < IK_POS_TOL_MM && (!ik.orientation || result.orientationErrorDeg < IK_ORI_TOL_DEG);
+      if (ik.converged) break;
+      simQ = result.qDeg;
+    }
+    // 停滞判定: 未到達のまま手先誤差（位置 + L·姿勢）が 1 s 以上改善しない（到達不能・特異点・可動範囲端）
+    if (ik.converged || !ik.result) { ik.stalled = false; ik.bestError = Infinity; ik.improvedAt = now; return; }
+    const error = ik.result.positionErrorMm + (ik.orientation ? ik.result.orientationErrorDeg * window.dhLab.DEG * orientationScale() : 0);
+    if (error < ik.bestError - Math.max(0.05, ik.bestError * 0.005)) { ik.bestError = error; ik.improvedAt = now; ik.stalled = false; }
+    else if (!ik.improvedAt) ik.improvedAt = now;
+    else if (now - ik.improvedAt > 1000) ik.stalled = true;
+  }
   function step(dt: number, now: number): void {
     const target = currentTarget();
     if (simQ.length !== target.length) simQ = [...target];
     const instant = follow === "instant" && playIndex < 0;
+    const jacobian = follow === "jacobian";
     let remaining = 0;
-    if (instant) simQ = [...target];
+    let ikTarget: Matrix | null = null;
+    if (jacobian) {
+      ikTarget = ikTargetMatrix();
+      stepJacobian(ikTarget, dt, now);
+    } else if (instant) simQ = [...target];
     else {
       const diff = target.map((t, i) => t - simQ[i]);
       const maxDiff = Math.max(0, ...diff.map(Math.abs));
@@ -470,7 +567,7 @@ namespace DhSim {
       else simQ = simQ.map((q, i) => q + diff[i] * stepDeg / maxDiff);
       remaining = Math.max(0, maxDiff - stepDeg) / speedDegS;
     }
-    const reached = remaining === 0;
+    const reached = jacobian ? ik.converged || ik.stalled : remaining === 0;
     // ウェイポイント再生: 到達 → 待機 → 次へ
     if (playIndex >= 0 && reached) {
       if (!playDwellUntil) playDwellUntil = now + Math.max(0, Number(element<HTMLInputElement>("sim-wp-dwell").value) || 0);
@@ -489,20 +586,31 @@ namespace DhSim {
     simModel.update(simPose, radius, { frames: show.frames, labels: show.labels, warn });
     const lab = labQ();
     const differs = simQ.some((q, i) => Math.abs(q - (playIndex >= 0 ? target[i] : lab[i])) > 0.01) || playIndex >= 0;
-    targetModel.visible = show.target && differs;
+    // ヤコビ制御の手動目標は q を持たないので、姿勢ゴーストは出さず目標マーカーで示す
+    targetModel.visible = show.target && differs && !(jacobian && ik.source === "manual" && playIndex < 0);
     if (targetModel.group.visible) targetModel.update(playIndex >= 0 ? window.dhLab.pose(state.config, false, target) : state.commanded, radius, { frames: false, labels: false });
     actualModel.visible = show.actual && actualSource !== "off" && !!actual && actual.axes.some(a => a.qDeg !== null);
     if (actualModel.group.visible && actual) actualModel.update(actual.pose, radius, { frames: false, labels: false });
     fixedModel.visible = show.fixed;
     if (show.fixed) fixedModel.update(state.fixed, radius, { frames: false, labels: false });
+    targetMarker.visible = jacobian && show.target && !!ikTarget;
+    if (ikTarget && targetMarker.visible) {
+      targetMarker.matrix.set(...(ikTarget as [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number]));
+      targetMarker.matrix.multiply(new T.Matrix4().makeScale(radius, radius, radius));
+      targetMarker.matrixWorldNeedsUpdate = true;
+    }
     trail.visible = show.trail;
     if (show.trail) pushTrail(simPose.end);
     // 状態表示（10 Hz）
     if (now - lastInfo < 100) return;
     lastInfo = now;
     const motion = element("sim-motion-state");
-    motion.textContent = playIndex >= 0 ? `再生中 ${playIndex + 1}/${waypoints.length}${reached ? " · 待機" : ` · 残り ${fmt(remaining, 1)} s`}` : reached ? "目標到達" : `移動中 · 残り ${fmt(remaining, 1)} s`;
-    motion.className = reached && playIndex < 0 ? "state sim-ok" : "state sim-warn";
+    const r = ik.result;
+    const progress = jacobian
+      ? (ik.stalled ? "停滞（到達不能・特異点・可動範囲）" : r ? `ヤコビ追従中 · ${fmt(r.positionErrorMm, 1)} mm${ik.orientation ? ` / ${fmt(r.orientationErrorDeg, 1)}°` : ""}` : "ヤコビ追従中")
+      : `移動中 · 残り ${fmt(remaining, 1)} s`;
+    motion.textContent = playIndex >= 0 ? `再生中 ${playIndex + 1}/${waypoints.length}${reached ? " · 待機" : ` · ${jacobian ? progress : `残り ${fmt(remaining, 1)} s`}`}` : (jacobian ? ik.converged : reached) ? "目標到達" : progress;
+    motion.className = (jacobian ? ik.converged : reached) && playIndex < 0 ? "state sim-ok" : jacobian && ik.stalled ? "state sim-bad" : "state sim-warn";
     const floorCount = hits.filter(Boolean).length;
     const floorBadge = element("sim-floor-state");
     floorBadge.textContent = floorCount ? `床干渉: ${hits.map((h, i) => h ? label(i) : "").filter(Boolean).join(", ")}` : "床干渉: なし";
@@ -514,6 +622,25 @@ namespace DhSim {
       `Lab 目標 EE          XYZ: ${state.commanded.end.map(v => fmt(v, 1)).join(", ")} mm`,
       `sim q : ${simQ.map(v => fmt(v, 1)).join(", ")} deg`
     ];
+    if (jacobian && r && ikTarget) {
+      const near = r.sigmaMin < singularThreshold();
+      const t = [ikTarget[3], ikTarget[7], ikTarget[11]];
+      lines.push(
+        `手先目標            XYZ: ${t.map(v => fmt(v, 1)).join(", ")} mm`,
+        `                     RPY: ${window.dhLab.rpyFromMatrix(ikTarget).map(v => fmt(v, 1)).join(", ")} deg`,
+        `ヤコビ制御 誤差: 位置 ${fmt(r.positionErrorMm, 2)} mm · 姿勢 ${fmt(r.orientationErrorDeg, 2)} deg${ik.orientation ? "" : "（姿勢は制御対象外）"}`,
+        `σ_min: ${fmt(r.sigmaMin, 1)} mm/rad · λ: ${fmt(r.dampingMm, 1)} mm${near ? " · 特異点近傍" : ""}`,
+        `q̇ : ${r.qDotDegS.map(v => fmt(v, 1)).join(", ")} deg/s`
+      );
+      const lim = r.limited.map((l, i) => l ? label(i) : "").filter(Boolean);
+      if (lim.length) lines.push(`可動範囲端で停止: ${lim.join(", ")}`);
+      const ikState = element("sim-ik-state");
+      ikState.textContent = ik.converged ? "到達" : ik.stalled ? "停滞" : near ? "特異点近傍" : "追従中";
+      ikState.className = ik.converged ? "state sim-ok" : ik.stalled ? "state sim-bad" : "state sim-warn";
+    } else if (!jacobian) {
+      const ikState = element("sim-ik-state");
+      ikState.textContent = "無効"; ikState.className = "state";
+    }
     if (actualSource !== "off") {
       if (actual && actual.axes.some(a => a.qDeg !== null)) {
         const e = actual.pose.end, d = Math.hypot(e[0] - state.commanded.end[0], e[1] - state.commanded.end[1], e[2] - state.commanded.end[2]);
@@ -541,6 +668,58 @@ namespace DhSim {
     requestAnimationFrame(frame);
     (window as unknown as { dhSimReady: boolean }).dhSimReady = true;
   }
+  function bindIk(): void {
+    element<HTMLSelectElement>("sim-ik-source").onchange = event => {
+      ik.source = (event.target as HTMLSelectElement).value as typeof ik.source;
+      if (ik.source === "manual" && !ik.target) setIkTargetFromEe();
+      resetIkProgress();
+      renderIkInputs();
+    };
+    document.querySelectorAll<HTMLInputElement>("[data-ik-field]").forEach(input => {
+      input.onchange = () => {
+        const value = Number(input.value);
+        if (input.value.trim() === "" || !Number.isFinite(value)) { message("手先目標は有限数を入力してください", true); renderIkInputs(); return; }
+        if (!ik.target) setIkTargetFromEe();
+        const i = Number(input.dataset.ikField);
+        const xyz = [...ik.target!.xyz], rpy = [...ik.target!.rpy];
+        if (i < 3) xyz[i] = value; else rpy[i - 3] = value;
+        setIkTarget(xyz, rpy);
+      };
+    });
+    document.querySelectorAll<HTMLButtonElement>("[data-ik-jog]").forEach(button => {
+      button.onclick = event => {
+        if (!ik.target) setIkTargetFromEe();
+        const [axis, sign] = button.dataset.ikJog!.split(":").map(Number);
+        const step = Number(element<HTMLInputElement>("sim-ik-jog-step").value) || 10;
+        const xyz = [...ik.target!.xyz], rpy = [...ik.target!.rpy];
+        const amount = sign * step * ((event as MouseEvent).shiftKey ? 5 : 1);
+        if (axis < 3) xyz[axis] += amount; else rpy[axis - 3] += amount;
+        setIkTarget(xyz, rpy);
+      };
+    });
+    element("sim-ik-from-ee").onclick = setIkTargetFromEe;
+    const numberInput = (id: string, apply: (v: number) => void, min: number, max: number, what: string): void => {
+      element<HTMLInputElement>(id).onchange = event => {
+        const value = Number((event.target as HTMLInputElement).value);
+        if (Number.isFinite(value) && value >= min && value <= max) { apply(value); resetIkProgress(); }
+        else message(`${what}は ${min}〜${max} で入力してください`, true);
+      };
+    };
+    numberInput("sim-ik-gain", v => { ik.gain = v; }, 0.1, 50, "ゲイン");
+    numberInput("sim-ik-linear", v => { ik.maxLinearMmS = v; }, 1, 5000, "最大並進速度");
+    numberInput("sim-ik-angular", v => { ik.maxAngularDegS = v; }, 1, 720, "最大角速度");
+    numberInput("sim-ik-damping", v => { ik.dampingMm = v; }, 0, 1000, "減衰 λmax");
+    element<HTMLInputElement>("sim-ik-orient").onchange = event => {
+      ik.orientation = (event.target as HTMLInputElement).checked;
+      resetIkProgress();
+    };
+    element("sim-ik-apply-lab").onclick = () => {
+      const next: Config = structuredClone(state.config);
+      next.axes.forEach((axis, i) => { if (typeof simQ[i] === "number") axis.qDeg = Math.max(axis.joint.minDeg, Math.min(axis.joint.maxDeg, Math.round(simQ[i] * 1000) / 1000)); });
+      void api.dhLabReplace(next).then(result => { apply(result); message("シミュレーションの q を Lab の目標 q に適用しました（Preview）"); })
+        .catch(error => message(error instanceof Error ? error.message : String(error), true));
+    };
+  }
   function bind(): void {
     document.querySelectorAll<HTMLButtonElement>("[data-camera]").forEach(button => { button.onclick = () => setCamera(button.dataset.camera!); });
     document.querySelectorAll<HTMLInputElement>("[data-toggle]").forEach(input => {
@@ -553,7 +732,13 @@ namespace DhSim {
         if (key === "trail" && !input.checked) clearTrail();
       };
     });
-    element<HTMLSelectElement>("sim-follow").onchange = event => { follow = (event.target as HTMLSelectElement).value as typeof follow; };
+    element<HTMLSelectElement>("sim-follow").onchange = event => {
+      follow = (event.target as HTMLSelectElement).value as typeof follow;
+      if (follow === "jacobian" && !ik.target) setIkTargetFromEe();
+      resetIkProgress(); ik.result = null;
+      renderIkInputs();
+    };
+    bindIk();
     element<HTMLInputElement>("sim-speed").onchange = event => {
       const value = Number((event.target as HTMLInputElement).value);
       if (Number.isFinite(value) && value > 0) speedDegS = Math.min(720, value); else message("関節速度は正の数を入力してください", true);

@@ -273,7 +273,7 @@ robot_arm_monitor ◄─ローカルIPC─► 制御アプリ ─USB─ SH-C30L 
 #### F-RAM-PARAM-03: 関節設定（関節 0°・ソフトリミット）
 
 - 論理軸ごとに関節設定（関節 0° の出力軸角度 `zeroDeg`、可動範囲 `limitMinDeg`・`limitMaxDeg`、ソフトリミットの有効／無効、
-  `marginDeg`、`sensorToleranceDeg`）を `JOINT_CONFIG_GET` で表示し、`JOINT_CONFIG_SET` で変更する
+  `marginDeg`、`sensorToleranceDeg`、電流上限 `currentLimitMa`）を `JOINT_CONFIG_GET` で表示し、`JOINT_CONFIG_SET` で変更する
   （保存先は制御アプリ、[CONTROL_APP_REQUIREMENTS.md §4.7.2](../design/CONTROL_APP_REQUIREMENTS.md)）。
 - 「現在の姿勢を関節 0° にする」ボタンで `JOINT_ZERO_SET` を発行する。関節 0° を置き換える操作のため確認ダイアログを表示する（F-RAM-VERIFY からも同じ操作ができる）。
 - 検証エラー（`INVALID_JOINT_CONFIG`。可動範囲が出力軸センサの 0° をまたぐ等）は、制御アプリが返す `message` をそのまま表示し、

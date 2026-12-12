@@ -265,7 +265,7 @@ export function parseCommandResult(frame: Record<string, unknown>): CommandResul
     result.settings = settings;
   }
   if (isRecord(frame.joint)) result.joint = parseJointConfig(frame.joint);
-  for (const key of ["limitMinDeg", "limitMaxDeg", "targetDeg"] as const) {
+  for (const key of ["limitMinDeg", "limitMaxDeg", "targetDeg", "currentLimitMa"] as const) {
     if (typeof frame[key] === "number") result[key] = frame[key] as number;
   }
   return result;
@@ -278,7 +278,8 @@ export function parseJointConfig(value: Record<string, unknown>): JointConfig {
     limitMaxDeg: nullableNumber(value.limitMaxDeg),
     limitsEnabled: value.limitsEnabled === true,
     marginDeg: nullableNumber(value.marginDeg) ?? 1.0,
-    sensorToleranceDeg: nullableNumber(value.sensorToleranceDeg) ?? 2.0
+    sensorToleranceDeg: nullableNumber(value.sensorToleranceDeg) ?? 2.0,
+    currentLimitMa: nullableNumber(value.currentLimitMa)
   };
 }
 

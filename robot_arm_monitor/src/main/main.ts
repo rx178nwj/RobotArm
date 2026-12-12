@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, dialog, ipcMain } from "electron";
 import path from "node:path";
 import type { CommandRequest, MonitorSettings } from "../shared/types";
 import type { ActualAxisInput, EditSource } from "../shared/dh-lab";
@@ -22,18 +22,19 @@ const send = (channel: string, payload: unknown): void => {
 };
 
 /**
- * DH Lab の軸 i ↔ モニタの軸マッピング i 番目。モーター角度はノードが返す出力軸角度
- * （"step": ステップ換算 posDeg / "sensor": センサ shaftDeg）。
+ * DH Lab の軸 i ↔ モニタの軸マッピング i 番目。3D 姿勢・座標系・シミュレーションの実機関節角は、
+ * 制御アプリで 0 位置設定済みの関節角度（センサ）joint.sensorJointDeg をそのまま q として使う。
  */
-function actualInputs(source: unknown): ActualAxisInput[] {
-  const useSensor = source === "sensor";
+function actualInputs(): ActualAxisInput[] {
   return monitor.getSnapshot().axes.map(axis => {
     const t = axis.telemetry;
     const label = `${axis.label}${axis.nodeId === undefined ? "" : ` (Node ${axis.nodeId})`}`;
-    if (axis.link === "unassigned") return { label, motorDeg: null, note: "未割当" };
-    if (!t || axis.link !== "connected") return { label, motorDeg: null, note: "未接続" };
-    const value = useSensor ? t.sensor.shaftDeg : t.posDeg;
-    return { label, motorDeg: value, note: value === null ? (useSensor ? "センサ無効" : "位置未確定") : axis.stale ? "受信途絶" : "" };
+    if (axis.link === "unassigned") return { label, qDeg: null, note: "未割当" };
+    if (!t || axis.link !== "connected") return { label, qDeg: null, note: "未接続" };
+    const q = t.joint?.sensorJointDeg ?? null;
+    const note = q !== null ? (axis.stale ? "受信途絶" : "")
+      : !t.joint?.zeroSet ? "0位置未設定" : "センサ無効";
+    return { label, qDeg: q, note };
   });
 }
 
@@ -66,10 +67,32 @@ function registerIpc(): void {
   handleLab("dh-lab:send", () => dhLab.send());
   handleLab("dh-lab:estop", () => dhLab.emergencyStop());
   handleLab("dh-lab:clear-stop", () => dhLab.clearStop());
-  ipcMain.handle("dh-lab:actual", (_event, source: unknown) => dhLab.actual(actualInputs(source)));
-  handleLab("dh-lab:adopt-actual", (_event, source: unknown) => dhLab.adoptActual(actualInputs(source)));
-  handleLab("dh-lab:zero-from-actual", (_event, source: unknown) => dhLab.zeroFromActual(actualInputs(source)));
+  ipcMain.handle("dh-lab:actual", () => dhLab.actual(actualInputs()));
+  handleLab("dh-lab:adopt-actual", () => dhLab.adoptActual(actualInputs()));
   ipcMain.handle("sim:open", () => { openSimWindow(); });
+  /**
+   * 確認ダイアログ（同期）。renderer の window.confirm() は Windows の Electron で
+   * 閉じた後にキーボードフォーカスが戻らず、入力欄に数値を打てなくなるため、
+   * メインプロセスのダイアログを使い、閉じた後にフォーカスを明示的に戻す。
+   */
+  ipcMain.on("dialog:confirm", (event, message: unknown) => {
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    const options = {
+      type: "question" as const,
+      buttons: ["OK", "キャンセル"],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+      title: "確認",
+      message: String(message)
+    };
+    const choice = owner ? dialog.showMessageBoxSync(owner, options) : dialog.showMessageBoxSync(options);
+    if (owner && !owner.isDestroyed()) {
+      owner.focus();
+      owner.webContents.focus();
+    }
+    event.returnValue = choice === 0;
+  });
 
   ipcMain.handle("monitor:snapshot", () => monitor.getSnapshot());
   ipcMain.handle("monitor:nodes", () => monitor.getNodeSummaries());

@@ -126,30 +126,126 @@ test('service accepts 1..12 axes and persists axis count on save', async () => {
     await assert.rejects(restored.replace({ ...config, axes: Array.from({ length: 13 }, (_, i) => ({ ...config.axes[0], id: `X${i}` })) }), /Axis count/);
   } finally { await rm(folder, { recursive: true, force: true }); }
 });
-test('actual pose from node motor angles, alignment helpers', async () => {
+test('actual pose from zero-set sensor joint angles, adopt helper', async () => {
   const c = config();
+  // Lab の motor 換算は使わず、センサ関節角（0 位置設定済み）をそのまま q にする
   c.axes[1].motor.zeroDeg = 10; c.axes[1].motor.direction = -1; c.axes[1].motor.gearRatio = 2;
-  const inputs = c.axes.map((_, i) => ({ label: `A${i}`, motorDeg: i === 1 ? -50 : i === 5 ? null : 0, note: i === 5 ? '未接続' : '' }));
+  const inputs = c.axes.map((_, i) => ({ label: `A${i}`, qDeg: i === 1 ? 30 : i === 5 ? null : 0, note: i === 5 ? '未接続' : '' }));
   const result = model.actualPose(c, inputs);
-  near(result.axes[1].qDeg, 30); // 0 + (-1) * (-50 - 10) / 2
+  near(result.axes[1].qDeg, 30);
   assert.equal(result.axes[5].qDeg, null); assert.equal(result.axes[5].note, '未接続');
   assert.equal(result.complete, false);
   const expected = config(); expected.axes[1].qDeg = 30;
   result.pose.end.forEach((v, i) => near(v, model.pose(expected).end[i]));
   // 範囲外でもクランプしない
-  const wide = model.actualPose(config(), [{ label: 'A0', motorDeg: 150 }]);
+  const wide = model.actualPose(config(), [{ label: 'A0', qDeg: 150 }]);
   near(wide.axes[0].qDeg, 150); assert.equal(wide.axes[0].outOfRange, true);
 
   const folder = await mkdtemp(path.join(tmpdir(), 'dh-actual-'));
   try {
     const service = new DhLabService(folder); await service.init();
-    const motors = service.getState().config.axes.map((_, i) => ({ label: `A${i}`, motorDeg: 5 * (i + 1) }));
-    let state = await service.adoptActual(motors);
+    const joints = service.getState().config.axes.map((_, i) => ({ label: `A${i}`, qDeg: 5 * (i + 1) }));
+    const state = await service.adoptActual(joints);
     state.config.axes.forEach((a, i) => near(a.qDeg, 5 * (i + 1)));
-    await service.edit(2, 'q', 0);
-    state = await service.zeroFromActual(motors.map(m => ({ ...m, motorDeg: 40 })));
-    near(state.config.axes[2].motor.zeroDeg, 40);
-    near(service.actual(motors.map(m => ({ ...m, motorDeg: 40 }))).axes[2].qDeg, 0);
+    near(service.actual(joints).axes[2].qDeg, 15);
     await assert.rejects(service.adoptActual([]), /取得できる軸/);
   } finally { await rm(folder, { recursive: true, force: true }); }
+});
+
+// ---------------------------------------------------------------- ヤコビ行列・Resolved-Rate 制御
+const ikOptions = (overrides = {}) => ({
+  dt: 0.02, gain: 5, maxLinearMmS: 300, maxAngularDegS: 180, maxJointDegS: 180,
+  orientation: true, orientationScaleMm: 100, dampingMm: 30, singularThresholdMm: 25, ...overrides
+});
+const qOf = c => c.axes.map(a => a.qDeg);
+function runIk(c, q, target, options, steps = 2000) {
+  let r;
+  for (let i = 0; i < steps; i++) {
+    r = model.resolvedRateStep(c, q, target, options);
+    q = r.qDeg;
+    if (r.positionErrorMm < 0.05 && (!options.orientation || r.orientationErrorDeg < 0.02)) break;
+  }
+  return { q, r };
+}
+test('geometric Jacobian equals finite differences of forward kinematics', () => {
+  const c = config();
+  const q = [20, -30, 45, 10, -25, 35];
+  const J = model.jacobian(c, q);
+  const base = model.pose(c, false, q).matrices[6];
+  const h = 1e-6;
+  for (let j = 0; j < 6; j++) {
+    const qp = [...q]; qp[j] += h / model.DEG;
+    const moved = model.pose(c, false, qp).matrices[6];
+    const err = model.poseError(base, moved);
+    for (let r = 0; r < 3; r++) near(J[r][j], err.position[r] / h, 1e-3);
+    for (let r = 0; r < 3; r++) near(J[r + 3][j], err.rotation[r] / h, 1e-5);
+  }
+  // 無効軸は列 0
+  c.axes[2].enabled = false;
+  model.jacobian(c, q).forEach(row => near(row[2], 0));
+});
+test('RPY conversion round trip and pose error including 180 deg rotation', () => {
+  const m = model.matrixFromXyzRpy([10, 20, 30], [15, -40, 120]);
+  model.rpyFromMatrix(m).forEach((v, i) => near(v, [15, -40, 120][i], 1e-9));
+  const zero = model.poseError(m, m);
+  near(zero.positionMm, 0); near(zero.angleDeg, 0);
+  for (const angle of [30, 179.99, 180]) {
+    const a = model.matrixFromXyzRpy([0, 0, 0], [0, 0, 0]);
+    const b = model.matrixFromXyzRpy([3, 4, 0], [angle, 0, 0]);
+    const e = model.poseError(a, b);
+    near(e.positionMm, 5); near(e.angleDeg, angle, 1e-6);
+    near(Math.abs(e.rotation[0]), angle * model.DEG, 1e-6); near(e.rotation[1], 0, 1e-6); near(e.rotation[2], 0, 1e-6);
+  }
+});
+test('resolved-rate control converges to a reachable 6-DOF target within joint limits', () => {
+  const c = config();
+  const goalQ = [30, -35, 50, 25, -20, 40];
+  const target = model.pose(c, false, goalQ).matrices[6];
+  const { q, r } = runIk(c, [5, -10, 20, 5, -5, 10], target, ikOptions());
+  assert.ok(r.positionErrorMm < 0.05, `position error ${r.positionErrorMm}`);
+  assert.ok(r.orientationErrorDeg < 0.02, `orientation error ${r.orientationErrorDeg}`);
+  const reached = model.poseError(model.pose(c, false, q).matrices[6], target);
+  assert.ok(reached.positionMm < 0.1 && reached.angleDeg < 0.05);
+  q.forEach((v, i) => assert.ok(v >= c.axes[i].joint.minDeg && v <= c.axes[i].joint.maxDeg));
+});
+test('resolved-rate control respects speed limits and the joint speed cap', () => {
+  const c = config();
+  const target = model.matrixFromXyzRpy([200, 150, 200], [0, 90, 0]);
+  const r = model.resolvedRateStep(c, qOf(c), target, ikOptions({ maxJointDegS: 20, dt: 0.01 }));
+  assert.ok(Math.max(...r.qDotDegS.map(Math.abs)) <= 20 + 1e-9);
+  const p0 = model.pose(c).end, p1 = model.pose(c, false, r.qDeg).end;
+  assert.ok(Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]) <= 300 * 0.01 + 1e-6);
+});
+test('position-only control, unreachable target and joint limits stay finite and bounded', () => {
+  const c = config();
+  // 位置のみ: 姿勢は無視して位置へ収束
+  const goal = model.pose(c, false, [-40, 20, 30, 0, 30, 0]).end;
+  const target = model.matrixFromXyzRpy(goal, [0, 0, 0]);
+  const pos = runIk(c, qOf(c), target, ikOptions({ orientation: false }));
+  assert.ok(pos.r.positionErrorMm < 0.05);
+  // 到達不能（届かない遠方）: 発散せず可動範囲内に留まり、誤差は初期より小さい
+  const far = model.matrixFromXyzRpy([5000, 0, 100], [0, 0, 0]);
+  const start = model.resolvedRateStep(c, qOf(c), far, ikOptions({ orientation: false })).positionErrorMm;
+  const out = runIk(c, qOf(c), far, ikOptions({ orientation: false }), 1500);
+  assert.ok(out.q.every(Number.isFinite));
+  out.q.forEach((v, i) => assert.ok(v >= c.axes[i].joint.minDeg - 1e-9 && v <= c.axes[i].joint.maxDeg + 1e-9));
+  assert.ok(out.r.positionErrorMm < start);
+  // 狭い可動範囲: 範囲端で止まり limited が立つ
+  const narrow = config();
+  narrow.axes[0].joint.minDeg = -5; narrow.axes[0].joint.maxDeg = 5;
+  const side = model.pose(config(), false, [60, 0, 0, 0, 0, 0]).matrices[6];
+  const lim = runIk(narrow, qOf(narrow), side, ikOptions(), 400);
+  near(lim.q[0], 5, 1e-9);
+  assert.equal(lim.r.limited[0], true);
+});
+test('damped least squares handles fewer joints than task rows and singular poses', () => {
+  const J = [[1, 0], [0, 1], [0, 0]];
+  const { dq, sigmaMin } = model.dampedLeastSquares(J, [2, 3, 4], 0);
+  near(dq[0], 2, 1e-6); near(dq[1], 3, 1e-6); near(sigmaMin, 1, 1e-9);
+  // 特異姿勢（腕を伸ばしきった q=0）で σ_min が小さく、減衰が効いて有限の速度になる
+  const c = config(); c.axes = c.axes.slice(0, 3);
+  const r = model.resolvedRateStep(c, [0, 0, 0], model.matrixFromXyzRpy([600, 0, 100], [0, 0, 0]), ikOptions({ orientation: false }));
+  assert.ok(r.sigmaMin < 1e-6, `sigmaMin ${r.sigmaMin}`);
+  assert.ok(r.dampingMm > 0);
+  assert.ok(r.qDotDegS.every(Number.isFinite));
 });

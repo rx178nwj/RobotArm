@@ -27,7 +27,7 @@ function createNode(nodeId) {
     joint: {
       zeroDeg: nodeId === 5 ? null : shaft,
       limitMinDeg: nodeId === 5 ? null : -90, limitMaxDeg: nodeId === 5 ? null : 90,
-      limitsEnabled: nodeId !== 5 && nodeId !== 2, marginDeg: 1.0, sensorToleranceDeg: 2.0
+      limitsEnabled: nodeId !== 5 && nodeId !== 2, marginDeg: 1.0, sensorToleranceDeg: 2.0, currentLimitMa: null
     }
   };
   node.position = Math.round(shaft * stepsPerRev(node) / 360);
@@ -172,6 +172,9 @@ function startMock({ pipePath = DEFAULT_PIPE, nodeIds = [0, 1, 2, 3, 4, 5], peri
         if (c.zeroDeg !== null && c.limitMinDeg !== null && (c.zeroDeg + c.limitMinDeg <= 0 || c.zeroDeg + c.limitMaxDeg >= 360)) {
           return { ok: false, error: "INVALID_JOINT_CONFIG", message: "可動範囲が出力軸センサの 0° をまたぎます" };
         }
+        if (c.currentLimitMa !== null && !(Number.isInteger(c.currentLimitMa) && c.currentLimitMa >= 250 && c.currentLimitMa <= 3000)) {
+          return { ok: false, error: "INVALID_JOINT_CONFIG", message: "電流上限は 250〜3000 mA の整数です（空欄は上限なし）" };
+        }
         if (c.limitsEnabled && (c.zeroDeg === null || c.limitMinDeg === null || c.limitMaxDeg === null)) {
           return { ok: false, error: "INVALID_JOINT_CONFIG", message: "ソフトリミットを有効にするには 0° と可動範囲の設定が必要です" };
         }
@@ -182,6 +185,9 @@ function startMock({ pipePath = DEFAULT_PIPE, nodeIds = [0, 1, 2, 3, 4, 5], peri
         const [key, value] = args;
         const range = SETTING_RANGES[key];
         if (!range || value < range[0] || value > range[1]) return err("INVALID");
+        if ((key === "RUN_CURRENT" || key === "HOLD_CURRENT") && j.currentLimitMa !== null && value > j.currentLimitMa) {
+          return { ok: false, error: "CURRENT_LIMIT", message: `${key}=${value} mA は電流上限 ${j.currentLimitMa} mA を超えています`, currentLimitMa: j.currentLimitMa };
+        }
         if (key === "MICROSTEP" && ![1, 2, 4, 8, 16, 32].includes(value)) return err("INVALID");
         if ((key === "MICROSTEP" || key === "J10_MODE") && !stopped) return err("REJECTED");
         const before = node.settings[key];

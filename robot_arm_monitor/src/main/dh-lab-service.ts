@@ -148,7 +148,7 @@ export class DhLabService {
     return choice.filePath;
   }
   private persist(): Promise<void> { return writeFile(this.userFile, JSON.stringify(this.config, null, 2) + "\n", "utf8"); }
-  /** 実機モーター角度から求めた姿勢（設定は変更しない） */
+  /** 実機の関節角度（センサ, 0 位置設定済み）から求めた姿勢（設定は変更しない） */
   actual(inputs: ActualAxisInput[]): ActualPose { return actualPose(this.config, inputs); }
   /** 実機の姿勢を目標 q に取り込む（角度が取れた軸のみ。Lab の可動範囲でクランプ） */
   async adoptActual(inputs: ActualAxisInput[]): Promise<LabState> {
@@ -157,26 +157,6 @@ export class DhLabService {
     const next = structuredClone(this.config);
     next.axes.forEach((axis, i) => { const q = result.axes[i].qDeg; if (q !== null) axis.qDeg = q; });
     return this.replace(next);
-  }
-  /**
-   * 現在の実機モーター角度が「現在の目標 q」に一致するよう motor zero を補正する。
-   * 実機を既知の姿勢（例: 直立）に置き、Lab の q をその姿勢に合わせてから実行する。
-   */
-  async zeroFromActual(inputs: ActualAxisInput[]): Promise<LabState> {
-    const next = structuredClone(this.config);
-    let count = 0;
-    next.axes.forEach((axis, i) => {
-      const motor = inputs[i]?.motorDeg;
-      if (typeof motor !== "number" || !Number.isFinite(motor)) return;
-      axis.motor.zeroDeg = motor - axis.motor.direction * axis.motor.gearRatio * (axis.qDeg - axis.joint.zeroDeg);
-      count++;
-    });
-    if (!count) throw new Error("実機の角度が取得できる軸がありません");
-    this.disarm();
-    this.warnings.clear();
-    this.config = validateConfig(next);
-    this.dirty = true;
-    return this.getState();
   }
   async connect(): Promise<LabState> { await this.driver.connect(); return this.getState(); }
   async disconnect(): Promise<LabState> { this.disarm(); await this.driver.disconnect(); return this.getState(); }

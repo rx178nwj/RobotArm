@@ -8,9 +8,9 @@ namespace DhLabUi {
   let indexBase: 0 | 1 = 0;
   let view: "overlay" | "commanded" | "fixed" | "actual" = "overlay";
   type ActualPose = import("../shared/dh-lab").ActualPose;
-  type ActualSource = "step" | "sensor";
   // 実機（CAN ノードのモーター角度）から求めた姿勢
-  let actualSource: ActualSource | "off" = "step";
+  /** "sensor" = 0 位置設定済みの関節角度（センサ）で実機姿勢を描く */
+  let actualSource: "sensor" | "off" = "sensor";
   let actual: ActualPose | null = null;
   let actualBusy = false;
   let actualAgain = false;
@@ -165,7 +165,7 @@ namespace DhLabUi {
       if (!cell) return;
       const a = actual?.axes[i];
       if (!a) { cell.textContent = actualSource === "off" ? "—" : "取得中"; cell.className = "dh-actual"; cell.title = ""; return; }
-      cell.textContent = a.qDeg === null ? a.note : `${fmt(angle(a.motorDeg!), 2)} → ${fmt(angle(a.qDeg), 2)} ${unit}${a.note ? ` (${a.note})` : ""}`;
+      cell.textContent = a.qDeg === null ? a.note : `${fmt(angle(a.qDeg), 2)} ${unit}${a.note ? ` (${a.note})` : ""}`;
       cell.title = a.label;
       cell.className = a.qDeg === null || a.note ? "dh-actual dh-warning" : "dh-actual";
     });
@@ -174,7 +174,6 @@ namespace DhLabUi {
     badge.textContent = actualSource === "off" ? "実機: 表示しない" : !actual ? "実機: 取得中" : `実機: ${live}/${actual.axes.length} 軸`;
     badge.className = live ? "state dh-actual-live" : "state";
     element<HTMLButtonElement>("dh-adopt-actual").disabled = !live;
-    element<HTMLButtonElement>("dh-zero-from-actual").disabled = !live;
     const end = state.commanded.end, fixed = state.fixed.end;
     let actualText: string;
     if (actual && live) {
@@ -187,14 +186,14 @@ namespace DhLabUi {
     }
     element("dh-pose-summary").textContent = `目標 XYZ: ${end.map(v => fmt(v, 6)).join(", ")} mm · 固定 theta: ${fixed.map(v => fmt(v, 6)).join(", ")} mm${actualText}`;
   }
-  /** CAN ノードのモーター角度から実機姿勢を取り直す（同時に 1 要求まで、取りこぼしは直後に再取得） */
+  /** CAN ノードの関節角度（センサ, 0 位置設定済み）から実機姿勢を取り直す（同時に 1 要求まで、取りこぼしは直後に再取得） */
   export function refreshActual(): void {
     if (!api || !state) return;
     if (actualSource === "off") { actual = null; renderActual(); draw(); return; }
     if (actualBusy) { actualAgain = true; return; }
     actualBusy = true;
     const source = actualSource;
-    void api.dhLabActual(source).then(result => {
+    void api.dhLabActual().then(result => {
       if (actualSource === source) { actual = result; renderActual(); draw(); }
     }).catch(error => message(`実機角度の取得に失敗: ${error instanceof Error ? error.message : String(error)}`, true)).finally(() => {
       actualBusy = false;
@@ -239,7 +238,7 @@ namespace DhLabUi {
     if (view === "commanded" || view === "overlay") drawPose(ctx, state.commanded, scale, w, h, "#61d8da", "commanded");
     if (showActual) drawPose(ctx, actual!.pose, scale, w, h, ACTUAL_COLOR, "actual");
     ctx.fillStyle = "#aab7ca"; ctx.font = "12px Segoe UI";
-    ctx.fillText("X red · Y green · Z blue · cyan target · purple actual (motor angle) · dashed fixed theta", 15, h - 18);
+    ctx.fillText("X red · Y green · Z blue · cyan target · purple actual (sensor joint angle) · dashed fixed theta", 15, h - 18);
   }
   export async function init(labApi: Api): Promise<void> {
     api = labApi;
@@ -318,14 +317,7 @@ namespace DhLabUi {
     };
     element("dh-adopt-actual").onclick = () => {
       if (actualSource === "off") return;
-      const source = actualSource;
-      run(() => api.dhLabAdoptActual(source), true);
-    };
-    element("dh-zero-from-actual").onclick = () => {
-      if (actualSource === "off") return;
-      if (!confirm("角度が取れている全軸について、現在の実機モーター角度が表の q に一致するよう motor zero を書き換えます（保存するまでファイルには書き込みません）。よろしいですか？")) return;
-      const source = actualSource;
-      run(() => api.dhLabZeroFromActual(source), true);
+      run(() => api.dhLabAdoptActual(), true);
     };
     element("dh-connect").onclick = () => run(() => state.connected ? api.dhLabDisconnect() : api.dhLabConnect());
     element("dh-arm").onclick = () => run(() => state.mode === "Armed" ? api.dhLabDisarm() : api.dhLabArm());
@@ -338,7 +330,7 @@ namespace DhLabUi {
     element("dh-save").onclick = () => run(() => api.dhLabSave(), true);
     element("dh-param-revert").onclick = () => {
       if (!baseline || !state.dirty) return;
-      if (!confirm("最後に保存した設定に戻します。未保存の変更は破棄されます。よろしいですか？")) return;
+      if (!api.confirm("最後に保存した設定に戻します。未保存の変更は破棄されます。よろしいですか？")) return;
       const base = baseline;
       run(() => api.dhLabReplace(base, true), true);
     };
@@ -359,7 +351,7 @@ namespace DhLabUi {
     element("dh-axis-remove").onclick = () => {
       if (state.config.axes.length <= MIN_AXES) return;
       const last = state.config.axes.length - 1;
-      if (!confirm(`${label(last)}（id: ${state.config.axes[last].id}）を削除します。よろしいですか？`)) return;
+      if (!api.confirm(`${label(last)}（id: ${state.config.axes[last].id}）を削除します。よろしいですか？`)) return;
       const next: Config = structuredClone(state.config);
       next.axes.pop();
       run(() => api.dhLabReplace(next), true);

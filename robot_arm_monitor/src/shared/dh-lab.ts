@@ -174,21 +174,272 @@ export function pose(config: LabConfig, fixedOnly = false, qOverride?: Array<num
   return { matrices, positions, end: positions[positions.length - 1] };
 }
 
-/** 実機（CAN ノード）から得た 1 軸分のモーター角度 */
-export interface ActualAxisInput { label: string; motorDeg: number | null; note?: string }
-export interface ActualAxis { label: string; motorDeg: number | null; qDeg: number | null; outOfRange: boolean; note: string }
+/**
+ * 実機（CAN ノード）から得た 1 軸分の関節角度。
+ * 制御アプリで 0 位置設定済みの「関節角度（センサ）」= 出力軸センサ角度 − Z（joint.sensorJointDeg）を
+ * そのまま DH の q として使う（Lab の motor zero / direction / gearRatio による換算はしない）。
+ */
+export interface ActualAxisInput { label: string; qDeg: number | null; note?: string }
+export interface ActualAxis { label: string; qDeg: number | null; outOfRange: boolean; note: string }
 export interface ActualPose { axes: ActualAxis[]; pose: Pose; complete: boolean }
 /**
- * 実機のモーター角度 → 関節角 q（Lab の motor zero / direction / gearRatio で換算）→ 順運動学。
+ * 実機の関節角度（センサ, 0 位置設定済み）→ 順運動学。
  * 角度が取れない軸は目標 q のまま描く（complete=false）。可動範囲外でもクランプせず実際の姿勢を出す。
  */
 export function actualPose(config: LabConfig, inputs: ActualAxisInput[]): ActualPose {
   const axes = config.axes.map((axis, i): ActualAxis => {
     const input = inputs[i];
-    const motorDeg = input && typeof input.motorDeg === "number" && Number.isFinite(input.motorDeg) ? input.motorDeg : null;
-    const qDeg = motorDeg === null ? null : jointFromMotor(motorDeg, axis);
+    const qDeg = input && typeof input.qDeg === "number" && Number.isFinite(input.qDeg) ? input.qDeg : null;
     const outOfRange = qDeg !== null && (qDeg < axis.joint.minDeg - 1e-9 || qDeg > axis.joint.maxDeg + 1e-9);
-    return { label: input?.label ?? "未割当", motorDeg, qDeg, outOfRange, note: motorDeg === null ? (input?.note || "角度なし") : [input.note, outOfRange ? "可動範囲外" : ""].filter(Boolean).join(" · ") };
+    return { label: input?.label ?? "未割当", qDeg, outOfRange, note: qDeg === null ? (input?.note || "角度なし") : [input.note, outOfRange ? "可動範囲外" : ""].filter(Boolean).join(" · ") };
   });
   return { axes, pose: pose(config, false, axes.map(a => a.qDeg)), complete: axes.every(a => a.qDeg !== null) };
+}
+
+// ============================================================================
+// ヤコビ行列による手先目標への追従（Resolved-Rate 制御 / 減衰最小二乗法）
+// ----------------------------------------------------------------------------
+// 全関節を回転関節として扱う（q は DH の θ に加算される角度）。
+// 幾何ヤコビ行列 J (6×n): 列 i = [ z_{i} × (p_e − p_{i}) ; z_{i} ]
+//   （z_i, p_i は座標系 {i}（関節 i+1 の回転軸）の z 軸と原点、基準座標系表記）
+// 並進は mm/rad、回転は rad/rad。enabled=false の軸は固定（列 0）。
+// ============================================================================
+export type Vec3 = [number, number, number];
+const cross3 = (a: number[], b: number[]): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm3 = (v: number[]): number => Math.hypot(v[0], v[1], v[2]);
+
+/** 幾何ヤコビ行列（6 行 × 軸数）。行 0-2 = 並進 [mm/rad]、行 3-5 = 回転 [rad/rad] */
+export function jacobian(config: LabConfig, qDeg: ArrayLike<number>): number[][] {
+  const p = pose(config, false, Array.from(qDeg));
+  const n = config.axes.length;
+  const J = Array.from({ length: 6 }, () => Array<number>(n).fill(0));
+  config.axes.forEach((axis, i) => {
+    if (!axis.enabled) return;
+    const m = p.matrices[i];
+    const z = [m[2], m[6], m[10]];
+    const o = p.positions[i];
+    const v = cross3(z, [p.end[0] - o[0], p.end[1] - o[1], p.end[2] - o[2]]);
+    for (let r = 0; r < 3; r++) { J[r][i] = v[r]; J[r + 3][i] = z[r]; }
+  });
+  return J;
+}
+
+/** ZYX オイラー角（R = Rz(yaw)·Ry(pitch)·Rx(roll)）[deg] → 4×4 同次変換（行優先） */
+export function matrixFromXyzRpy(xyzMm: number[], rpyDeg: number[]): Matrix {
+  const [r, p, y] = rpyDeg.map(v => v * DEG);
+  const cr = Math.cos(r), sr = Math.sin(r), cp = Math.cos(p), sp = Math.sin(p), cy = Math.cos(y), sy = Math.sin(y);
+  return [
+    cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr, xyzMm[0],
+    sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr, xyzMm[1],
+    -sp, cp * sr, cp * cr, xyzMm[2],
+    0, 0, 0, 1
+  ];
+}
+/** 4×4 同次変換 → ZYX オイラー角 [roll, pitch, yaw] [deg] */
+export function rpyFromMatrix(m: Matrix): number[] {
+  return [Math.atan2(m[9], m[10]) / DEG, Math.atan2(-m[8], Math.hypot(m[9], m[10])) / DEG, Math.atan2(m[4], m[0]) / DEG];
+}
+
+/**
+ * 手先姿勢の誤差（目標 − 現在、基準座標系表記）。
+ * rotation は R_err = R_target·R_currentᵀ の回転ベクトル（軸 × 角度 [rad]）。
+ */
+export function poseError(current: Matrix, target: Matrix): { position: Vec3; rotation: Vec3; positionMm: number; angleDeg: number } {
+  const position: Vec3 = [target[3] - current[3], target[7] - current[7], target[11] - current[11]];
+  // R = Rt · Rcᵀ
+  const R = (r: number, c: number): number => target[r * 4] * current[c * 4] + target[r * 4 + 1] * current[c * 4 + 1] + target[r * 4 + 2] * current[c * 4 + 2];
+  const r00 = R(0, 0), r11 = R(1, 1), r22 = R(2, 2);
+  const skew = [R(2, 1) - R(1, 2), R(0, 2) - R(2, 0), R(1, 0) - R(0, 1)];
+  // acos は 0°付近で精度が落ちるため atan2(sinθ, cosθ) で求める（|skew| = 2 sinθ）
+  const angle = Math.atan2(norm3(skew) / 2, (r00 + r11 + r22 - 1) / 2);
+  let rotation: Vec3;
+  if (angle < 1e-9) rotation = [0, 0, 0];
+  else if (Math.PI - angle > 1e-4) {
+    const k = angle / (2 * Math.sin(angle));
+    rotation = [skew[0] * k, skew[1] * k, skew[2] * k];
+  } else {
+    // θ ≈ π: 対角成分から軸を求め、符号は反対称成分に合わせる
+    const axis = [Math.sqrt(Math.max(0, (r00 + 1) / 2)), Math.sqrt(Math.max(0, (r11 + 1) / 2)), Math.sqrt(Math.max(0, (r22 + 1) / 2))];
+    const big = axis.indexOf(Math.max(...axis));
+    const ref = [R(0, 1) + R(1, 0), R(0, 2) + R(2, 0), R(1, 2) + R(2, 1)]; // 2·a_i·a_j の組
+    if (big === 0) { axis[1] = Math.sign(ref[0] || 1) * axis[1]; axis[2] = Math.sign(ref[1] || 1) * axis[2]; }
+    else if (big === 1) { axis[0] = Math.sign(ref[0] || 1) * axis[0]; axis[2] = Math.sign(ref[2] || 1) * axis[2]; }
+    else { axis[0] = Math.sign(ref[1] || 1) * axis[0]; axis[1] = Math.sign(ref[2] || 1) * axis[1]; }
+    if (axis[0] * skew[0] + axis[1] * skew[1] + axis[2] * skew[2] < 0) axis.forEach((v, i) => axis[i] = -v);
+    const len = norm3(axis) || 1;
+    rotation = [axis[0] / len * angle, axis[1] / len * angle, axis[2] / len * angle];
+  }
+  return { position, rotation, positionMm: norm3(position), angleDeg: angle / DEG };
+}
+
+/** 対称行列の固有値（ヤコビ回転法。k ≤ 12 程度の小行列用） */
+export function symmetricEigenvalues(input: number[][]): number[] {
+  const k = input.length;
+  const a = input.map(row => [...row]);
+  for (let sweep = 0; sweep < 60; sweep++) {
+    let off = 0;
+    for (let p = 0; p < k; p++) for (let q = p + 1; q < k; q++) off += a[p][q] * a[p][q];
+    if (off < 1e-22) break;
+    for (let p = 0; p < k; p++) for (let q = p + 1; q < k; q++) {
+      if (Math.abs(a[p][q]) < 1e-300) continue;
+      const theta = (a[q][q] - a[p][p]) / (2 * a[p][q]);
+      const t = Math.sign(theta || 1) / (Math.abs(theta) + Math.sqrt(theta * theta + 1));
+      const c = 1 / Math.sqrt(t * t + 1), s = t * c;
+      for (let r = 0; r < k; r++) {
+        const arp = a[r][p], arq = a[r][q];
+        a[r][p] = c * arp - s * arq; a[r][q] = s * arp + c * arq;
+      }
+      for (let r = 0; r < k; r++) {
+        const apr = a[p][r], aqr = a[q][r];
+        a[p][r] = c * apr - s * aqr; a[q][r] = s * apr + c * aqr;
+      }
+    }
+  }
+  return a.map((row, i) => row[i]);
+}
+/** 連立一次方程式 A x = b（部分ピボット付きガウス消去） */
+function solveLinear(A: number[][], b: number[]): number[] {
+  const k = b.length;
+  const m = A.map((row, i) => [...row, b[i]]);
+  for (let col = 0; col < k; col++) {
+    let pivot = col;
+    for (let r = col + 1; r < k; r++) if (Math.abs(m[r][col]) > Math.abs(m[pivot][col])) pivot = r;
+    [m[col], m[pivot]] = [m[pivot], m[col]];
+    const d = m[col][col];
+    if (Math.abs(d) < 1e-12) throw new Error("singular system");
+    for (let r = col + 1; r < k; r++) {
+      const f = m[r][col] / d;
+      if (f) for (let c = col; c <= k; c++) m[r][c] -= f * m[col][c];
+    }
+  }
+  const x = Array<number>(k).fill(0);
+  for (let r = k - 1; r >= 0; r--) {
+    let s = m[r][k];
+    for (let c = r + 1; c < k; c++) s -= m[r][c] * x[c];
+    x[r] = s / m[r][r];
+  }
+  return x;
+}
+
+/**
+ * 減衰最小二乗（DLS）: dq = Jᵀ (J Jᵀ + λ² I)⁻¹ e  ≡ (JᵀJ + λ² I)⁻¹ Jᵀ e。
+ * 小さい方の次元で解く。active=false の列は使わない（dq=0）。
+ * 戻り値の sigmaMin は J の最小特異値（行数 > 有効列数なら列空間の最小特異値）。
+ */
+export function dampedLeastSquares(J: number[][], e: number[], lambda: number, active?: boolean[]): { dq: number[]; sigmaMin: number } {
+  const rows = J.length, n = J[0]?.length ?? 0;
+  const cols = [...Array(n).keys()].filter(i => !active || active[i]);
+  const dq = Array<number>(n).fill(0);
+  if (!cols.length || !rows) return { dq, sigmaMin: 0 };
+  const lam2 = lambda * lambda;
+  if (rows <= cols.length) {
+    const A = Array.from({ length: rows }, (_, r) => Array.from({ length: rows }, (_, c) => cols.reduce((s, j) => s + J[r][j] * J[c][j], 0)));
+    const sigmaMin = Math.sqrt(Math.max(0, Math.min(...symmetricEigenvalues(A))));
+    A.forEach((row, i) => row[i] += Math.max(lam2, 1e-9));
+    const y = solveLinear(A, e);
+    for (const j of cols) dq[j] = y.reduce((s, v, r) => s + J[r][j] * v, 0);
+    return { dq, sigmaMin };
+  }
+  const k = cols.length;
+  const A = Array.from({ length: k }, (_, a) => Array.from({ length: k }, (_, b) => J.reduce((s, row) => s + row[cols[a]] * row[cols[b]], 0)));
+  const sigmaMin = Math.sqrt(Math.max(0, Math.min(...symmetricEigenvalues(A))));
+  A.forEach((row, i) => row[i] += Math.max(lam2, 1e-9));
+  const g = cols.map(j => J.reduce((s, row, r) => s + row[j] * e[r], 0));
+  solveLinear(A, g).forEach((v, a) => dq[cols[a]] = v);
+  return { dq, sigmaMin };
+}
+
+export interface ResolvedRateOptions {
+  /** 制御周期 [s] */
+  dt: number;
+  /** 手先誤差のフィードバックゲイン Kp [1/s]（v = Kp·e） */
+  gain: number;
+  /** 手先並進速度の上限 [mm/s] */
+  maxLinearMmS: number;
+  /** 手先角速度の上限 [deg/s] */
+  maxAngularDegS: number;
+  /** 関節速度の上限 [deg/s]（超える場合は全関節を同じ比率で減速し、手先の進行方向を保つ） */
+  maxJointDegS: number;
+  /** true = 位置 + 姿勢（6 自由度）、false = 位置のみ（3 自由度） */
+  orientation: boolean;
+  /** 姿勢誤差を長さに換算する係数 [mm/rad]（位置と姿勢の重み付け） */
+  orientationScaleMm: number;
+  /** 特異点近傍での最大減衰 λmax [mm]（最小特異値が singularThresholdMm 未満で 0→λmax に増える） */
+  dampingMm: number;
+  /** 特異点近傍とみなす最小特異値 [mm/rad] */
+  singularThresholdMm: number;
+}
+export interface ResolvedRateResult {
+  /** 1 ステップ後の関節角 [deg]（可動範囲でクランプ済み） */
+  qDeg: number[];
+  /** 関節速度 [deg/s] */
+  qDotDegS: number[];
+  /** ステップ前の手先誤差 */
+  positionErrorMm: number;
+  orientationErrorDeg: number;
+  /** ヤコビ行列（制御に使う行・有効列）の最小特異値 [mm/rad] */
+  sigmaMin: number;
+  /** 使った減衰 λ [mm] */
+  dampingMm: number;
+  /** 可動範囲端で動きを止めた関節 */
+  limited: boolean[];
+}
+
+/**
+ * Resolved-Rate 制御の 1 ステップ。
+ *   e = [p_t − p ; L·ω_err]、 v = Kp·e（並進・角速度の上限でクリップ）
+ *   q̇ = J⁺_DLS · v（λ は最小特異値に応じて可変）、 q ← q + q̇·dt
+ * 可動範囲端を越えようとする関節は固定して残りの関節で解き直す。
+ */
+export function resolvedRateStep(config: LabConfig, qDeg: ArrayLike<number>, target: Matrix, o: ResolvedRateOptions): ResolvedRateResult {
+  const n = config.axes.length;
+  const q = Array.from(qDeg);
+  const current = pose(config, false, q);
+  const err = poseError(current.matrices[n], target);
+  const L = o.orientationScaleMm;
+  const Jfull = jacobian(config, q);
+  const J = o.orientation ? [...Jfull.slice(0, 3), ...Jfull.slice(3).map(row => row.map(v => v * L))] : Jfull.slice(0, 3);
+  // 目標手先速度（指数収束 + 上限）
+  const gain = Math.min(Math.max(0, o.gain), 1 / Math.max(1e-6, o.dt));
+  const scaleTo = (v: Vec3, max: number): Vec3 => { const s = norm3(v); return s > max && s > 0 ? v.map(x => x * max / s) as Vec3 : v; };
+  const v = scaleTo(err.position.map(x => x * gain) as Vec3, o.maxLinearMmS);
+  const w = scaleTo(err.rotation.map(x => x * gain) as Vec3, o.maxAngularDegS * DEG);
+  const task = o.orientation ? [...v, ...w.map(x => x * L)] : v;
+
+  const active = config.axes.map(a => a.enabled);
+  const limited = Array<boolean>(n).fill(false);
+  let dq = Array<number>(n).fill(0), sigmaMin = 0, lambda = 0;
+  for (let pass = 0; pass <= n; pass++) {
+    // 可変減衰: σ_min が閾値未満のときだけ λ² = (1 − (σ/ε)²)·λmax²
+    const probe = dampedLeastSquares(J, task, 0, active);
+    sigmaMin = probe.sigmaMin;
+    const eps = Math.max(1e-9, o.singularThresholdMm);
+    lambda = sigmaMin < eps ? o.dampingMm * Math.sqrt(1 - (sigmaMin / eps) ** 2) : 0;
+    dq = lambda > 0 ? dampedLeastSquares(J, task, lambda, active).dq : probe.dq;
+    // 可動範囲を越える関節を固定して解き直す
+    let changed = false;
+    config.axes.forEach((axis, i) => {
+      if (!active[i]) return;
+      const next = q[i] + dq[i] / DEG * o.dt;
+      if ((next > axis.joint.maxDeg && dq[i] > 0) || (next < axis.joint.minDeg && dq[i] < 0)) {
+        if (Math.abs(q[i] - (dq[i] > 0 ? axis.joint.maxDeg : axis.joint.minDeg)) < 1e-6) { active[i] = false; limited[i] = true; changed = true; }
+      }
+    });
+    if (!changed) break;
+  }
+  // 関節速度の上限（全関節同比率で減速）
+  let qDot = dq.map(x => x / DEG);
+  const peak = Math.max(0, ...qDot.map(Math.abs));
+  if (peak > o.maxJointDegS) qDot = qDot.map(x => x * o.maxJointDegS / peak);
+  const next = config.axes.map((axis, i) => {
+    const value = q[i] + qDot[i] * o.dt;
+    if (value >= axis.joint.maxDeg) { if (qDot[i] > 0) limited[i] = true; return axis.joint.maxDeg; }
+    if (value <= axis.joint.minDeg) { if (qDot[i] < 0) limited[i] = true; return axis.joint.minDeg; }
+    return value;
+  });
+  return {
+    qDeg: next, qDotDegS: next.map((value, i) => (value - q[i]) / o.dt),
+    positionErrorMm: err.positionMm, orientationErrorDeg: err.angleDeg,
+    sigmaMin, dampingMm: lambda, limited
+  };
 }

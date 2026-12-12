@@ -31,12 +31,13 @@ contextBridge.exposeInMainWorld("robotArmApi", {
   dhLabSend: () => ipcRenderer.invoke("dh-lab:send"),
   dhLabEstop: () => ipcRenderer.invoke("dh-lab:estop"),
   dhLabClearStop: () => ipcRenderer.invoke("dh-lab:clear-stop"),
-  dhLabActual: (source: string) => ipcRenderer.invoke("dh-lab:actual", source),
-  dhLabAdoptActual: (source: string) => ipcRenderer.invoke("dh-lab:adopt-actual", source),
-  dhLabZeroFromActual: (source: string) => ipcRenderer.invoke("dh-lab:zero-from-actual", source),
+  dhLabActual: () => ipcRenderer.invoke("dh-lab:actual"),
+  dhLabAdoptActual: () => ipcRenderer.invoke("dh-lab:adopt-actual"),
   /** 他ウィンドウでの DH Lab 変更通知（メイン画面 ↔ 3D シミュレーション画面の連動） */
   onDhLabChanged: (callback: (state: unknown) => void) => subscribe("dh-lab:changed", callback),
   openSimWindow: (): Promise<void> => ipcRenderer.invoke("sim:open"),
+  /** window.confirm() の代替（閉じた後もキーボード入力できるようフォーカスを戻す） */
+  confirm: (message: string): boolean => ipcRenderer.sendSync("dialog:confirm", message) === true,
 
   getSnapshot: (): Promise<MonitorSnapshot> => ipcRenderer.invoke("monitor:snapshot"),
   getNodes: (): Promise<Array<NodeConnection & { settings?: Record<string, number> }>> => ipcRenderer.invoke("monitor:nodes"),

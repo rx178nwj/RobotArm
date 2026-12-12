@@ -134,3 +134,10 @@ test("模擬制御アプリと接続し、テレメトリ集約・設定の自�
   assert.equal(service.getSnapshot().axes[0].stale, true);
   assert.ok(STALE_MS >= 500);
 });
+
+test("電流上限：関節設定と CURRENT_LIMIT 結果の解析", () => {
+  const r = client.parseCommandResult({ ok: false, error: "CURRENT_LIMIT", message: "RUN_CURRENT=1300 mA は電流上限 1200 mA を超えています", currentLimitMa: 1200 });
+  assert.deepEqual([r.error, r.currentLimitMa], ["CURRENT_LIMIT", 1200]);
+  assert.equal(client.parseJointConfig({ currentLimitMa: 1500 }).currentLimitMa, 1500);
+  assert.equal(client.parseJointConfig({}).currentLimitMa, null);
+});

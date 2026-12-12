@@ -166,6 +166,7 @@ export interface JointConfig {
   limitMinDeg: number | null; limitMaxDeg: number | null;
   limitsEnabled: boolean;
   marginDeg: number; sensorToleranceDeg: number;
+  currentLimitMa: number | null; // RUN_CURRENT・HOLD_CURRENT の上限 [mA]、null は上限なし
 }
 
 export interface JointTelemetry extends Pick<JointConfig, "zeroDeg" | "limitMinDeg" | "limitMaxDeg" | "limitsEnabled"> {

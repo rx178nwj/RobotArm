@@ -49,6 +49,8 @@ export interface JointConfig {
   limitsEnabled: boolean;
   marginDeg: number;
   sensorToleranceDeg: number;
+  /** 運転電流・保持電流の上限 [mA]（制御アプリが超える書き込みを拒否）。null は上限なし */
+  currentLimitMa: number | null;
 }
 
 export interface NodeConnection {
@@ -127,6 +129,7 @@ export interface CommandResult {
   limitMinDeg?: number;
   limitMaxDeg?: number;
   targetDeg?: number;
+  currentLimitMa?: number;
 }
 
 export interface EstopNodeResult {

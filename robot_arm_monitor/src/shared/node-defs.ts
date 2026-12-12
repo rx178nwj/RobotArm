@@ -147,7 +147,8 @@ export const ERROR_TEXT: Record<string, string> = {
   SOFT_LIMIT: "目標が可動範囲外のため拒否しました",
   POSITION_UNCONFIRMED: "位置が未確定です。「センサから位置を合わせる」を実行してください",
   JOINT_NOT_CONFIGURED: "関節0°が未設定です。関節設定で0°を設定してください",
-  INVALID_JOINT_CONFIG: "関節設定が不正です"
+  INVALID_JOINT_CONFIG: "関節設定が不正です",
+  CURRENT_LIMIT: "電流上限を超えるため拒否しました（上限は関節設定で変更）"
 };
 
 export const EVENT_TEXT: Record<string, string> = {

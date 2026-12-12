@@ -60,17 +60,53 @@
       <section class="panel">
         <div class="panel-title"><h2>動作シミュレーション</h2></div>
         <div class="sim-form">
-          <label>追従 <select id="sim-follow"><option value="trajectory">速度制限つき補間</option><option value="instant">即時</option></select></label>
+          <label>追従 <select id="sim-follow"><option value="trajectory">速度制限つき補間</option><option value="instant">即時</option><option value="jacobian">ヤコビ行列（手先目標）</option></select></label>
           <label>関節速度 <input id="sim-speed" type="number" min="1" max="720" step="1" value="60"> deg/s</label>
           <label>床の高さ <input id="sim-floor" type="number" step="1" value="0"> mm</label>
         </div>
-        <p class="control-help">全関節が同時に到達するよう、最も移動量の大きい関節を設定速度で動かす関節空間の直線補間です。</p>
+        <p class="control-help">速度制限つき補間: 全関節が同時に到達するよう、最も移動量の大きい関節を設定速度で動かす関節空間の直線補間です。ヤコビ行列: 下の「手先目標」へ手先空間で近づけます（関節速度は上限として使います）。</p>
         <div class="ctl-row"><button id="sim-trail-clear" class="small">軌跡クリア</button><button id="sim-workspace-sample" class="small">作業領域を再計算</button><label>点数 <input id="sim-workspace-count" type="number" min="200" max="20000" step="100" value="4000"></label></div>
+      </section>
+
+      <section class="panel" id="sim-ik-panel">
+        <div class="panel-title"><h2>手先目標（ヤコビ制御）</h2><span id="sim-ik-state" class="state">無効</span></div>
+        <p class="control-help">追従を「ヤコビ行列（手先目標）」にすると、手先の位置・姿勢誤差 e から q̇ = J<sup>T</sup>(JJ<sup>T</sup>+λ²I)<sup>-1</sup>·Kp·e（減衰最小二乗法）で関節速度を求め、目標へ近づけます。特異点近傍では λ を自動で増やし、可動範囲端の関節は固定して残りで解きます。動作は画面内だけで、Lab・Mock・実機へは送信しません。</p>
+        <div class="sim-form">
+          <label>目標 <select id="sim-ik-source"><option value="manual">手動（XYZ / RPY）</option><option value="lab">Lab 目標 q の手先姿勢</option></select></label>
+        </div>
+        <div class="sim-ik-grid">
+          <label>X <input type="number" step="1" data-ik-field="0"></label>
+          <label>Y <input type="number" step="1" data-ik-field="1"></label>
+          <label>Z <input type="number" step="1" data-ik-field="2"></label>
+          <span>mm</span>
+          <label>R <input type="number" step="1" data-ik-field="3"></label>
+          <label>P <input type="number" step="1" data-ik-field="4"></label>
+          <label>Y <input type="number" step="1" data-ik-field="5"></label>
+          <span>deg</span>
+        </div>
+        <div class="sim-ik-jog">
+          <button class="small" data-ik-jog="0:-1">−X</button><button class="small" data-ik-jog="0:1">+X</button>
+          <button class="small" data-ik-jog="1:-1">−Y</button><button class="small" data-ik-jog="1:1">+Y</button>
+          <button class="small" data-ik-jog="2:-1">−Z</button><button class="small" data-ik-jog="2:1">+Z</button>
+          <label>刻み <input id="sim-ik-jog-step" type="number" min="0.1" max="500" step="1" value="10"> mm/deg</label>
+          <button class="small" data-ik-jog="3:-1">−R</button><button class="small" data-ik-jog="3:1">+R</button>
+          <button class="small" data-ik-jog="4:-1">−P</button><button class="small" data-ik-jog="4:1">+P</button>
+          <button class="small" data-ik-jog="5:-1">−Yaw</button><button class="small" data-ik-jog="5:1">+Yaw</button>
+        </div>
+        <div class="ctl-row"><button id="sim-ik-from-ee" class="small">現在の手先を目標に</button><button id="sim-ik-apply-lab" class="small" title="シミュレーションの関節角を Lab の目標 q に適用します（Preview に戻ります）">sim の q を Lab へ</button></div>
+        <div class="sim-form">
+          <label class="check"><input id="sim-ik-orient" type="checkbox" checked> 姿勢も合わせる（6 自由度。外すと位置のみ）</label>
+          <label>ゲイン Kp <input id="sim-ik-gain" type="number" min="0.1" max="50" step="0.1" value="3"> 1/s</label>
+          <label>最大並進速度 <input id="sim-ik-linear" type="number" min="1" max="5000" step="10" value="150"> mm/s</label>
+          <label>最大角速度 <input id="sim-ik-angular" type="number" min="1" max="720" step="5" value="90"> deg/s</label>
+          <label>減衰 λmax <input id="sim-ik-damping" type="number" min="0" max="1000" step="1" value="10"> mm</label>
+        </div>
+        <p class="control-help">黄色の球・座標軸が手先目標です。ジョグは基準座標系の XYZ と RPY（ZYX）を刻み分だけ動かします（Shift+クリックで 5 倍）。</p>
       </section>
 
       <section class="panel">
         <div class="panel-title"><h2>ウェイポイント</h2></div>
-        <p class="control-help">現在の Lab 目標 q を記録し、シミュレーション内で順に再生します（再生は画面内のみで Lab・Mock・実機へは送信しません）。「Lab へ」は q を Lab に適用します（Preview に戻ります）。</p>
+        <p class="control-help">現在の Lab 目標 q を記録し、シミュレーション内で順に再生します（追従がヤコビ行列のときは各点の手先姿勢へヤコビ制御で移動。再生は画面内のみで Lab・Mock・実機へは送信しません）。「Lab へ」は q を Lab に適用します（Preview に戻ります）。</p>
         <div class="ctl-row"><button id="sim-wp-add">現在の q を記録</button><button id="sim-wp-play">再生</button><button id="sim-wp-stop">停止</button><label class="check"><input id="sim-wp-loop" type="checkbox"> ループ</label><label>待機 <input id="sim-wp-dwell" type="number" min="0" max="10000" step="100" value="300"> ms</label></div>
         <ol id="sim-wp-list" class="sim-wp-list"></ol>
       </section>
@@ -78,7 +114,7 @@
       <section class="panel">
         <div class="panel-title"><h2>実機・状態</h2></div>
         <div class="sim-form">
-          <label>実機角度 <select id="sim-actual-source"><option value="step">ステップ換算 (posDeg)</option><option value="sensor">センサ (shaftDeg)</option><option value="off">表示しない</option></select></label>
+          <label>実機角度 <select id="sim-actual-source" title="制御アプリで 0 位置設定済みの関節角度（センサ）をそのまま q として使う"><option value="sensor">関節角度（センサ, 0位置設定済み）</option><option value="off">表示しない</option></select></label>
         </div>
         <pre id="sim-info" class="sim-info"></pre>
         <p id="sim-message" class="message" aria-live="polite"></p>

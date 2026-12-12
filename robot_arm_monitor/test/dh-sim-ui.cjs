@@ -13,7 +13,10 @@ app.on('browser-window-created', (_event, window) => { if (!shot) window.hide();
 require('../dist/main/main.js');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function js(window, source) { return window.webContents.executeJavaScript(source); }
+async function js(window, source) {
+  try { return await window.webContents.executeJavaScript(source); }
+  catch (error) { throw new Error(`${error.message}\n  script: ${source}`); }
+}
 async function waitFor(window, source, ms = 10000) {
   const end = Date.now() + ms;
   let last;
@@ -72,13 +75,40 @@ async function main() {
   await js(sim, 'document.querySelector("[data-wp-goto=\\"0\\"]").click()');
   await waitFor(window, 'Math.abs(Number(document.querySelector(\'#dh-rows input[data-axis="2"][data-source="q"][data-numeric]\').value)) < 0.001');
 
+  // ヤコビ制御: 手先目標（手動）へ追従 → 到達。届かない目標では停滞を表示
+  const setValue = (selector, value, event = 'change') => js(sim, `(() => { const e = document.querySelector('${selector}'); e.value = '${value}'; e.dispatchEvent(new Event('${event}', {bubbles:true})); })()`);
+  await setValue('#sim-follow', 'jacobian');
+  await waitFor(sim, 'document.querySelector("#sim-motion-state").textContent === "目標到達"', 5000);
+  const before = await js(sim, 'Number(document.querySelector("[data-ik-field=\\"2\\"]").value)');
+  await js(sim, 'document.querySelector("#sim-ik-jog-step").value = "40"; document.querySelector("[data-ik-jog=\\"2:-1\\"]").click(); document.querySelector("[data-ik-jog=\\"0:1\\"]").click()');
+  assert.ok(Math.abs(await js(sim, 'Number(document.querySelector("[data-ik-field=\\"2\\"]").value)') - (before - 40)) < 0.05);
+  await waitFor(sim, 'document.querySelector("#sim-motion-state").textContent.startsWith("ヤコビ追従中")', 3000);
+  await waitFor(sim, 'document.querySelector("#sim-motion-state").textContent === "目標到達"', 10000).catch(async e => { console.log(await js(sim, 'document.querySelector("#sim-motion-state").textContent + " | " + document.querySelector("#sim-info").textContent')); throw e; });
+  assert.match(await js(sim, 'document.querySelector("#sim-info").textContent'), /ヤコビ制御 誤差: 位置 0\.[0-4]\d mm/);
+  await setValue('[data-ik-field="0"]', '5000');
+  await waitFor(sim, 'document.querySelector("#sim-motion-state").textContent.startsWith("停滞")', 15000);
+  // 到達可能な目標に戻し、sim の q を Lab へ適用
+  await js(sim, 'document.querySelector("#sim-ik-from-ee").click()');
+  await waitFor(sim, 'document.querySelector("#sim-motion-state").textContent === "目標到達"', 5000);
+  await js(sim, 'document.querySelector("#sim-ik-apply-lab").click()');
+  await waitFor(sim, 'document.querySelector("#sim-message").textContent.includes("Lab の目標 q に適用")');
+  // Lab 目標の手先姿勢をヤコビで追う
+  await setValue('#sim-ik-source', 'lab');
+  await js(window, `(() => { const input = document.querySelector('#dh-rows input[data-axis="1"][data-source="q"][data-numeric]'); input.value = '-20'; input.dispatchEvent(new Event('change', {bubbles:true})); })()`);
+  await waitFor(sim, 'document.querySelector("#sim-motion-state").textContent === "目標到達"', 10000);
+  await setValue('#sim-ik-source', 'manual');
+  await js(sim, 'document.querySelector("[data-ik-jog=\\"1:1\\"]").click()');
+  await pause(400);
+
   // 作業領域・表示切替
   await js(sim, 'document.querySelector("#sim-workspace-sample").click()');
   await js(sim, 'document.querySelectorAll("[data-camera]").forEach(b => b.click()); document.querySelector("[data-camera=iso]").click()');
   await pause(500);
+  await js(sim, `document.querySelector("#sim-ik-panel").scrollIntoView()`);
+  await pause(200);
   const pixels = await sim.webContents.capturePage();
   assert.ok(pixels.getSize().width > 100, 'simulation rendered');
   if (shot) { writeFileSync(shot, pixels.toPNG()); console.log(`screenshot: ${shot}`); }
-  console.log('DH 3D simulation UI smoke: open, sync main<->sim, trajectory, floor check, waypoints, workspace OK');
+  console.log('DH 3D simulation UI smoke: open, sync main<->sim, trajectory, floor check, waypoints, jacobian IK, workspace OK');
 }
 main().then(() => { try { rmSync(folder, { recursive: true, force: true }); } catch {} app.exit(0); }).catch(error => { console.error(error); try { rmSync(folder, { recursive: true, force: true }); } catch {} app.exit(1); });

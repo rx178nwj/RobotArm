@@ -30,9 +30,9 @@ interface Window {
     dhLabSend(): Promise<DhLabState>;
     dhLabEstop(): Promise<DhLabState>;
     dhLabClearStop(): Promise<DhLabState>;
-    dhLabActual(source: "step" | "sensor"): Promise<import("../shared/dh-lab").ActualPose>;
-    dhLabAdoptActual(source: "step" | "sensor"): Promise<DhLabState>;
-    dhLabZeroFromActual(source: "step" | "sensor"): Promise<DhLabState>;
+    /** 実機の関節角度（センサ, 0 位置設定済み）から求めた姿勢 */
+    dhLabActual(): Promise<import("../shared/dh-lab").ActualPose>;
+    dhLabAdoptActual(): Promise<DhLabState>;
     onDhLabChanged(callback: (state: DhLabState) => void): () => void;
     openSimWindow(): Promise<void>;
     getSnapshot(): Promise<MonitorSnapshot>;
@@ -47,6 +47,7 @@ interface Window {
     startCsv(): Promise<TelemetryLogState>;
     stopCsv(): Promise<TelemetryLogState>;
     getEventLogFile(): Promise<string>;
+    confirm(message: string): boolean;
     onSnapshot(callback: (snapshot: MonitorSnapshot) => void): () => void;
     onEvent(callback: (event: MonitorEvent) => void): () => void;
     onLog(callback: (entry: IpcLogEntry) => void): () => void;
@@ -185,7 +186,8 @@ async function command(
 }
 
 function confirmAction(text: string): boolean {
-  return window.confirm(text);
+  // window.confirm() は閉じた後に入力欄へ打てなくなる（Electron/Windows）ためメインのダイアログを使う
+  return api.confirm(text);
 }
 
 async function syncPosition(axisId: number, messageId: string): Promise<void> {
@@ -624,18 +626,24 @@ function renderNodeSettings(): void {
   if (Defs.hasBit(t?.configStatus, 1)) notices.push("未保存の変更があります。電源を切っても残すには「保存（Flash）」");
   if (Defs.hasBit(t?.configStatus, 2)) notices.push("前回の保存に失敗しています");
   if (Defs.hasBit(t?.configStatus, 3)) notices.push("読み込み時に範囲外の値を補正しました");
+  const currentLimit = axis?.jointConfig?.currentLimitMa ?? null;
+  for (const name of CURRENT_SETTINGS) {
+    const v = values?.[name];
+    if (currentLimit !== null && v !== undefined && v > currentLimit) notices.push(`${name}=${v} mA が電流上限 ${currentLimit} mA を超えています。上限以下に書き直してください`);
+  }
   $("settings-notice").innerHTML = notices.map(n => `<p>${esc(n)}</p>`).join("");
   for (const id of ["settings-read", "settings-save", "settings-load", "settings-factory"]) {
     $<HTMLButtonElement>(id).disabled = !ok || (id !== "settings-read" && moving);
   }
 
-  const signature = JSON.stringify([settingsAxis, values ?? null]);
+  const signature = JSON.stringify([settingsAxis, values ?? null, currentLimit]);
   const tbody = $("settings-rows");
   if (signature !== settingsSignature && !tbody.contains(document.activeElement)) {
     settingsSignature = signature;
     tbody.innerHTML = Defs.SETTING_DEFS.map(def => {
       const current = values?.[def.name];
-      const range = def.choices ? "" : `${def.min ?? ""}〜${def.max ?? ""}`;
+      const max = CURRENT_SETTINGS.has(def.name) && currentLimit !== null && def.max !== undefined ? Math.min(def.max, currentLimit) : def.max;
+      const range = def.choices ? "" : `${def.min ?? ""}〜${max ?? ""}${max !== def.max ? "（上限）" : ""}`;
       let currentText = current === undefined ? "—" : `${current}${def.unit ? ` ${def.unit}` : ""}`;
       if (def.choices && current !== undefined) currentText = def.choices.find(c => c.value === current)?.label ?? String(current);
       if (def.name === "FLAGS" && current !== undefined) currentText = `0x${current.toString(16).toUpperCase().padStart(2, "0")}`;
@@ -645,7 +653,7 @@ function renderNodeSettings(): void {
       } else if (def.choices) {
         input = `<select data-setting-input>${def.choices.map(c => `<option value="${c.value}" ${c.value === current ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>`;
       } else {
-        input = `<input type="number" step="1" data-setting-input value="${current ?? ""}" ${def.min !== undefined ? `min="${def.min}"` : ""} ${def.max !== undefined ? `max="${def.max}"` : ""} class="narrow-wide"><small>${esc(range)} ${esc(def.unit)}</small>`;
+        input = `<input type="number" step="1" data-setting-input value="${current ?? ""}" ${def.min !== undefined ? `min="${def.min}"` : ""} ${max !== undefined ? `max="${max}"` : ""} class="narrow-wide"><small>${esc(range)} ${esc(def.unit)}</small>`;
       }
       return `<tr data-setting="${def.name}">
         <td>${esc(def.label)}<small class="mono">${def.name}</small></td>
@@ -674,6 +682,11 @@ async function writeSetting(name: string, row: HTMLElement): Promise<void> {
       setMessage("settings-message", `${def.label}: 整数で入力してください`, true);
       return;
     }
+    const limit = axisOf(settingsAxis)?.jointConfig?.currentLimitMa ?? null;
+    if (CURRENT_SETTINGS.has(name) && limit !== null && value > limit) {
+      setMessage("settings-message", `${def.label}: 電流上限 ${limit} mA 以下で入力してください（上限は関節設定で変更）`, true);
+      return;
+    }
   }
   const label = axisOf(settingsAxis)?.label ?? `J${settingsAxis}`;
   if (def.confirm || (name === "FLAGS" && ((value ^ (axisOf(settingsAxis)?.settings?.FLAGS ?? value)) & 0b100))) {
@@ -697,7 +710,8 @@ async function settingsCommand(name: "SAVE_SETTINGS" | "LOAD_SETTINGS" | "FACTOR
 
 // ───────────────────────── 設定：関節設定（F-RAM-PARAM-03） ─────────────────────────
 
-const JOINT_FIELDS = ["zeroDeg", "limitMinDeg", "limitMaxDeg", "marginDeg", "sensorToleranceDeg"] as const;
+const JOINT_FIELDS = ["zeroDeg", "limitMinDeg", "limitMaxDeg", "marginDeg", "sensorToleranceDeg", "currentLimitMa"] as const;
+const CURRENT_SETTINGS = new Set(["RUN_CURRENT", "HOLD_CURRENT"]);
 
 function renderJointConfig(): void {
   const axis = axisOf(settingsAxis);
@@ -730,6 +744,8 @@ async function writeJointConfig(): Promise<void> {
     if (value !== undefined) {
       if (!Number.isFinite(value)) { setMessage("joint-message", `${field} が数値ではありません`, true); return; }
       config[field] = value;
+    } else if (field === "currentLimitMa") {
+      config[field] = null; // 空欄は上限なし
     }
   }
   const current = axisOf(settingsAxis)?.jointConfig;

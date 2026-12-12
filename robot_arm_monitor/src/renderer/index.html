@@ -223,6 +223,7 @@
             <label>可動範囲 最大 <span><input id="joint-limitMaxDeg" type="number" step="0.1"> °</span></label>
             <label>ジョグ停止の余裕 <span><input id="joint-marginDeg" type="number" step="0.1"> °</span></label>
             <label>センサ監視の許容差 <span><input id="joint-sensorToleranceDeg" type="number" step="0.1"> °</span></label>
+            <label title="RUN_CURRENT・HOLD_CURRENT にこれを超える値を書き込もうとすると制御アプリが拒否します。空欄は上限なし">電流上限（運転・保持） <span><input id="joint-currentLimitMa" type="number" step="50" min="250" max="3000" placeholder="なし"> mA</span></label>
             <label class="check"><input id="joint-limitsEnabled" type="checkbox"> ソフトリミットを有効にする</label>
           </div>
           <div class="ctl-row"><button id="joint-zero-settings">現在の姿勢を関節0°にする</button></div>
@@ -258,11 +259,11 @@
           <label>角度 <select id="dh-unit"><option value="deg">deg</option><option value="rad">rad</option></select></label>
           <label>関節名 <select id="dh-index"><option value="0">J0 start</option><option value="1">J1 start</option></select></label>
           <label>描画 <select id="dh-view"><option value="overlay">重ね合わせ</option><option value="commanded">theta + q</option><option value="fixed">固定 theta のみ</option><option value="actual">実機のみ</option></select></label>
-          <label>実機角度 <select id="dh-actual-source" title="CAN ノードのモーター（出力軸）角度から実機姿勢を描く"><option value="step">ステップ換算 (posDeg)</option><option value="sensor">センサ (shaftDeg)</option><option value="off">表示しない</option></select></label>
+          <label>実機角度 <select id="dh-actual-source" title="制御アプリで 0 位置設定済みの関節角度（センサ）をそのまま q として実機姿勢を描く"><option value="sensor">関節角度（センサ, 0位置設定済み）</option><option value="off">表示しない</option></select></label>
           <button id="dh-connect">Mock 接続</button><button id="dh-arm">Armed に切替</button><button id="dh-send">Mock へ送信</button><button id="dh-estop" class="danger">Emergency Stop</button><button id="dh-clear-stop">停止解除</button>
         </div>
         <p class="control-help">初期状態は Preview です。Lab の送信先は Mock のみです。実機への送信は実装していません。</p>
-        <div class="dh-toolbar dh-actual-bar"><span id="dh-actual-state" class="state">実機: —</span><button id="dh-adopt-actual" title="実機のモーター角度から求めた q を目標 q に取り込む（Preview に戻ります）">実機姿勢を目標 q に取り込む</button><button id="dh-zero-from-actual" title="現在の実機モーター角度が、いま表の q に一致するよう各軸の motor zero を補正">実機角度 = 現在の q として motor zero を補正</button></div>
+        <div class="dh-toolbar dh-actual-bar"><span id="dh-actual-state" class="state">実機: —</span><button id="dh-adopt-actual" title="実機の関節角度（センサ, 0位置設定済み）を目標 q に取り込む（Preview に戻ります）">実機姿勢を目標 q に取り込む</button></div>
         <p class="control-help">実機姿勢（紫）は、軸マッピングの i 番目の軸を DH の i 番目の関節として、ノードのモーター角度から q = joint zero + direction × (motor − motor zero) ÷ gearRatio で求めます。ノードの角度は出力軸角度（ギヤ比換算済み）なので、通常 gearRatio は 1 にしてください。合わせ方: 実機を既知の姿勢（例: 直立）に置き、表の q をその姿勢に合わせてから「motor zero を補正」→ 向きが逆の軸は direction を切り替え → 保存。</p>
         <p id="dh-message" class="message" aria-live="polite"></p>
         <div class="dh-table-wrap"><table class="dh-table"><thead><tr><th>Joint</th><th>q</th><th>スライダー</th><th>motorAngle</th><th>実機 motor → q</th><th>controlValue</th><th>thetaFixed</th><th>direction</th><th>gearRatio</th><th>joint min/max</th><th>状態</th><th>有効</th></tr></thead><tbody id="dh-rows"></tbody></table></div>
