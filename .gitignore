@@ -14,7 +14,7 @@ build/
 robot_arm_monitor/release/
 
 # Local toolchain symlinks
-multi_i2c_bridge/firmware/pico-win-toolchain
+old_driver/multi_i2c_bridge/firmware/pico-win-toolchain
 
 # Editor/history
 .history/

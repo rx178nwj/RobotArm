@@ -73,6 +73,7 @@ USB CDC (`115200 8N1`) にテキストコマンドと改行を送ると、通常
 | `rescan` | TCA9548A配下のAS5600を再検出 |
 | `fault clear` | ラッチ済みFAULT/CH_FAULTを消去 |
 | `mux reset` | TCA9548Aをリセット |
+| `mux probe [0x70..0x77]` | 下流MUXアドレスのACKと、RP2040側SDA/SCL・MUXリセット信号のHigh/Lowを表示 |
 | `ch N enable` / `ch N disable` | ch N(0-5)の通常巡回を有効 / 無効化（全ch無効は禁止） |
 | `ch N dir 0|1` | ch N(0-5)のDIR出力を設定して即時反映 |
 | `ch N angle` | ch N(0-5)の較正後角度、度数、0位置オフセット、通信OK状態を表示 |

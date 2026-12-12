@@ -188,6 +188,7 @@ OK ch=1 ok=1 raw=0000 deg=0.000 zero_offset=1200
 | `rescan` | 下流プローブ再実行、`CH_PRESENT` 更新 | `CMD=RESCAN`（[command_spec.md](command_spec.md) §7.1） |
 | `fault clear` | `FAULT`/`CH_FAULT`/`STATUS_HI.ERR` をクリア | `CMD=CLEAR_FAULT` |
 | `mux reset` | TCA9548A リセットパルス→再初期化 | `CMD=MUX_RESET` |
+| `mux probe [0x70..0x77]` | 下流MUXアドレスのACKと、RP2040側SDA/SCL・リセット信号の論理レベルを表示 | USB診断専用（読み取りのみ） |
 | `stats clear` | 下流バス統計・ch別`READ_OK/READ_ERR`カウンタをクリア（上流ログ・カウンタとは別管理） | 上流レジスタに相当なし（USB診断専用の追加カウンタ） |
 | `ch <0..5> enable` / `ch <0..5> disable` | `CH_ENABLE` の該当bitを変更（全ch無効化は拒否） | `CH_ENABLE`(0x47) 書込 |
 | `ch <0..5> dir <0\|1>` | `DIR_CONFIG` の該当bitを設定し即時反映 | `DIR_CONFIG`(0x42) 書込, `APPLY_NOW`相当 |

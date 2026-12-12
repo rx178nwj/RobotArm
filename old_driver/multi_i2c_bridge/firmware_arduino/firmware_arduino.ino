@@ -344,6 +344,7 @@ enum class DiagRequestType : uint8_t {
   None = 0,
   SensorRead,
   SensorWrite,
+  BusProbe,
 };
 
 struct DiagMailbox {
@@ -906,7 +907,13 @@ void executeDiagMailbox() {
   const uint8_t length = gDiagMailbox.length;
   bool success = false;
 
-  if (channel < kChannelCount && length != 0u && length <= kDiagPayloadMax && muxSelect(channel)) {
+  if (gDiagMailbox.type == DiagRequestType::BusProbe) {
+    gDiagMailbox.rx[0] = gpio_get(kDsSda) ? 1u : 0u;
+    gDiagMailbox.rx[1] = gpio_get(kDsScl) ? 1u : 0u;
+    gDiagMailbox.rx[2] = gpio_get(kMuxReset) ? 1u : 0u;
+    Wire1.beginTransmission(reg);
+    success = Wire1.endTransmission(true) == 0;
+  } else if (channel < kChannelCount && length != 0u && length <= kDiagPayloadMax && muxSelect(channel)) {
     if (gDiagMailbox.type == DiagRequestType::SensorRead) {
       uint8_t rx[kDiagPayloadMax]{};
       success = dsReadRegister(kAs5600Addr, reg, rx, length);
@@ -1594,6 +1601,12 @@ void serviceDiagResult() {
   const uint8_t channel = gDiagMailbox.channel;
   const uint8_t reg = gDiagMailbox.reg;
   const uint8_t length = gDiagMailbox.length;
+  if (type == DiagRequestType::BusProbe) {
+    Serial.printf("BUS_PROBE addr=0x%02X ack=%u ds_sda=%u ds_scl=%u mux_reset=%u\r\n",
+                  reg, success, gDiagMailbox.rx[0], gDiagMailbox.rx[1], gDiagMailbox.rx[2]);
+    gConsole.pendingDiagSequence = 0u;
+    return;
+  }
   Serial.printf("SENSOR_RESULT ch=%u op=%s reg=0x%02X ok=%u data=", channel,
                 type == DiagRequestType::SensorRead ? "read" : "write", reg, success);
   if (type == DiagRequestType::SensorRead && success) {
@@ -1621,6 +1634,7 @@ void printHelp() {
   Serial.println("  rescan                       rescan downstream sensor presence");
   Serial.println("  fault clear                  clear latched faults");
   Serial.println("  mux reset                    reset TCA9548A");
+  Serial.println("  mux probe [0x70..0x77]       probe downstream mux address");
   Serial.println("  ch <0..5> enable|disable     change sampling enable mask");
   Serial.println("  ch <0..5> dir <0|1>          set and immediately apply DIR output");
   Serial.println("  ch <0..5> angle              show calibrated angle for one channel");
@@ -1709,6 +1723,13 @@ void executeConsoleCommand(char *line) {
     Serial.println("OK faults cleared");
   } else if (strcmp(argv[0], "mux") == 0 && argc == 2u && strcmp(argv[1], "reset") == 0) {
     queueBridgeCommand(CMD_MUX_RESET);
+  } else if (strcmp(argv[0], "mux") == 0 && argc >= 2u && strcmp(argv[1], "probe") == 0) {
+    uint32_t address = kMuxAddr;
+    if (argc > 3u || (argc == 3u && (!parseUnsigned(argv[2], 0x77u, address) || address < 0x70u))) {
+      Serial.println("ERR usage: mux probe [0x70..0x77]");
+    } else {
+      queueDiagRequest(DiagRequestType::BusProbe, 0u, static_cast<uint8_t>(address), nullptr, 0u);
+    }
   } else if (strcmp(argv[0], "reboot") == 0 && argc == 1u) {
     Serial.println("OK rebooting");
     Serial.flush();
