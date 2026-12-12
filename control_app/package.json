@@ -2,22 +2,22 @@
   "name": "robotarm-control-app",
   "version": "0.1.0",
   "private": true,
-  "description": "RobotArm2 SteppingMotorDriver USB control and IPC relay",
+  "description": "RobotArm2 CAN master (SH-C30L / StepperMotorDriver-Node) and IPC relay",
   "author": "RobotArm2 Project",
   "main": "dist/main/main.js",
   "scripts": {
     "build": "tsc && node scripts/copy-static.mjs",
     "start": "npm run build && electron .",
     "dev": "npm run build && electron .",
+    "sim": "npm run build && set CONTROL_APP_SIM=1&& set ELECTRON_RUN_AS_NODE=&& electron .",
     "dist": "npm run build && electron-builder",
-    "test": "npm run build && node test/phase1-e2e.cjs",
-    "test:integration": "npm run build && npm --prefix ../robot_arm_monitor run build && node test/robot-arm-monitor-integration.cjs",
-    "test:hardware": "npm run build && npm --prefix ../robot_arm_monitor run build && node test/hardware-usb-cdc.cjs",
-    "test:hardware:motion": "npm run build && node test/hardware-motion.cjs",
-    "test:client": "node test/mock-ipc-client.cjs"
+    "test": "npm run build && npm --prefix ../robot_arm_monitor run build && node --test test/node-bus.test.cjs",
+    "test:ui": "npm run build && set ELECTRON_RUN_AS_NODE=&& electron test/ui-smoke.cjs",
+    "test:hardware": "npm run build && npm --prefix ../robot_arm_monitor run build && node test/hardware-readonly.cjs",
+    "hardware:probe": "npm run build && node test/hardware-probe.cjs"
   },
   "dependencies": {
-    "serialport": "^13.0.0"
+    "usb": "^2.14.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
@@ -30,7 +30,9 @@
     "productName": "Robot Arm Control",
     "asar": true,
     "npmRebuild": false,
-    "directories": { "output": "release" },
+    "directories": {
+      "output": "release"
+    },
     "files": [
       "dist/**/*",
       "node_modules/**/*",
@@ -39,10 +41,19 @@
       "!**/*.ts",
       "!**/test{,s}/**/*"
     ],
-    "asarUnpack": ["node_modules/@serialport/bindings-cpp/**/*"],
+    "asarUnpack": [
+      "node_modules/usb/**/*"
+    ],
     "win": {
       "executableName": "RobotArmControl",
-      "target": [{ "target": "nsis", "arch": ["x64"] }]
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
     },
     "nsis": {
       "oneClick": false,

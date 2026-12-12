@@ -1,199 +1,135 @@
-export type ControlCommand =
-  | "ENABLE"
-  | "DISABLE"
-  | "STOP"
-  | "STOP_FREE"
-  | "CLEAR_FAULT"
-  | "HOME"
-  | "MOVE"
-  | "MOVETO"
-  | "MOVE_DEG"
-  | "MOVETO_DEG"
-  | "VEL"
-  | "SYNC_MOVE"
-  | "POT_ZERO_SET"
-  | "POT_ZERO_CLEAR"
-  | "SET_GEAR_RATIO"
-  | "GET_GEAR_RATIO"
-  | "SET_MOTOR_TYPE"
-  | "GET_MOTOR_TYPE"
-  | "SET_DRIVER_TYPE"
-  | "GET_DRIVER_TYPE"
-  | "SET_STALL_FAULT"
-  | "GET_STALL_FAULT"
-  | "SET_CURRENT_LIMIT"
-  | "GET_CURRENT_LIMIT"
-  | "SET_MICROSTEP"
-  | "GET_MICROSTEP"
-  | "SET_VMAX"
-  | "GET_VMAX"
-  | "SET_ACCEL"
-  | "GET_ACCEL"
-  | "SET_DECEL"
-  | "GET_DECEL"
-  | "SAVE"
-  | "RECOVER";
+// 制御アプリ（CAN 版）の型。IPC の形式は design/CONTROL_APP_REQUIREMENTS.md 0.4 を正とする。
+
+/** IPC `telemetry` フレームの中身（§4.5） */
+export interface NodeTelemetry {
+  nodeId: number;
+  state: number;
+  fault: number;
+  status: number;
+  cmdResult: number;
+  position: number;
+  speed: number;
+  vmMv: number | null;
+  boardTempC: number | null;
+  mcuTempC: number | null;
+  configStatus: number;
+  sensor: { status: number; raw: number | null; shaftDeg: number | null };
+  inputStatus: number;
+  encCount: number | null;
+  posDeg: number | null;
+  deviationDeg: number | null;
+  joint: JointTelemetry;
+}
+
+export interface JointTelemetry {
+  zeroSet: boolean;
+  zeroDeg: number | null;
+  positionConfirmed: boolean;
+  limitsEnabled: boolean;
+  limitMinDeg: number | null;
+  limitMaxDeg: number | null;
+  jointDeg: number | null;
+  sensorJointDeg: number | null;
+}
+
+/** 関節設定（§4.7.2） */
+export interface JointConfig {
+  zeroDeg: number | null;
+  limitMinDeg: number | null;
+  limitMaxDeg: number | null;
+  limitsEnabled: boolean;
+  marginDeg: number;
+  sensorToleranceDeg: number;
+  /** 運転電流・保持電流の上限 [mA]（アプリ側の保護）。null は上限なし（ノードの範囲 250〜3000 のみ） */
+  currentLimitMa: number | null;
+}
+
+/** joints.json に保存する形。Z を決めたときの SENSOR_OFFSET と FLAGS bit2 を記録する */
+export interface StoredJoint extends JointConfig {
+  recordedSensorOffset?: number;
+  recordedSensorDir?: number;
+}
 
 export interface CommandResult {
   ok: boolean;
   error?: string;
   message?: string;
+  settings?: Record<string, number>;
+  joint?: JointConfig;
+  limitMinDeg?: number;
+  limitMaxDeg?: number;
+  targetDeg?: number;
+  currentLimitMa?: number;
 }
 
-export interface EstopBoardResult extends CommandResult {
-  boardId: string;
+export type CommandSource = "ui" | "ipc";
+
+export interface LastOperation {
+  command: string;
+  source: CommandSource;
+  result: string;
+  at: number;
 }
 
-export interface EstopResult {
-  results: EstopBoardResult[];
+export type NodeLink = "connected" | "disconnected" | "unknown";
+
+export interface NodeView {
+  nodeId: number;
+  name: string;
+  link: NodeLink;
+  fwVersion?: string;
+  telemetry?: NodeTelemetry;
+  telemetryAt?: number;
+  settings?: Record<string, number>;
+  joint: JointConfig;
+  positionConfirmed: boolean;
+  exceeded: boolean;
+  jogging: boolean;
+  lastOp?: LastOperation;
+  unexpected?: string;
 }
 
-export interface ControlEvent {
-  boardId: string;
-  event: string;
-  axis?: number;
-}
-
-export interface MotorAxisTelemetry {
-  axis: number;
-  state: string;
-  pos: number;
-  vel: number;
-  enc: number;
-}
-
-export interface MotorPowerTelemetry {
-  pot: number[];
-  current_mA: number;
-  voltage_mV: number;
-}
-
-export interface MotorFaultTelemetry {
-  reason: string;
-  axis_mask: number;
-  timestamp_us: number;
-}
-
-export type GearTelemetryState = "OK" | "DEGRADED" | "UNAVAILABLE";
-
-export interface MotorGearTelemetry {
-  axis: number;
-  angleDeg: number | null;
-  state: GearTelemetryState;
-  deviationDeg: number | null;
-}
-
-export interface MotorJointAngleTelemetry {
-  axis: number;
-  posDeg: number | null;
-  encDeg: number | null;
-  potDegRaw: number | null;
-  potDegZeroed: number | null;
-}
-
-export interface MotorTelemetrySnapshot {
-  boardId: string;
-  axes: MotorAxisTelemetry[];
-  power?: MotorPowerTelemetry;
-  fault?: MotorFaultTelemetry;
-  gear: MotorGearTelemetry[];
-  jointAngle: MotorJointAngleTelemetry[];
-  /** GET BLE_STATUS ("CONNECTED"/"ADVERTISING"/"DISABLED") or "ERROR" when the board reports E016. */
-  bleStatus?: string;
-  /** GET HOLD_CURRENT_PERCENT — board-wide DRV_EN chopping duty (1-100), shared by all 3 axes. */
-  holdCurrentPercent?: number;
-}
-
-export interface TelemetryFrame extends MotorTelemetrySnapshot {
-  type: "telemetry";
-}
-
-/** One 10ms-spaced sample from the firmware's FAULT_TRACE ring buffer (GET FAULT_TRACE <axis>). */
-export interface FaultTraceSample {
-  state: string;
-  stepPos: number;
-  encSteps: number;
-  diff: number;
-  vel: number;
-  currentMa: number;
-}
-
-/** A FAULT_TRACE capture pulled right after an EVT FAULT for one board/axis. */
-export interface FaultTraceCapture {
-  boardId: string;
-  axis: number;
-  intervalMs: number;
-  capturedAt: number;
-  reason?: string;
-  samples: FaultTraceSample[];
-}
-
-export interface FaultTraceFrame extends FaultTraceCapture {
-  type: "fault_trace";
-}
-
-export interface BoardEvent {
-  event: string;
-  axis?: number;
-  data: string[];
-}
-
-export interface PortInfo {
-  path: string;
-  manufacturer?: string;
-  serialNumber?: string;
-  vendorId?: string;
-  productId?: string;
-}
-
-export interface BoardStatus {
-  boardId: string;
-  path: string;
-  state: "connected" | "disconnected" | "error";
+export interface AdapterStatus {
+  state: "connected" | "disconnected";
+  simulated: boolean;
   error?: string;
+  bus: "ok" | "no_ack" | "error" | "unknown";
+  lastBusError?: string;
+  txFrames: number;
+  rxFrames: number;
+  errorCount: number;
+  info?: string;
 }
 
-export interface AppLogEntry {
-  timestamp: number;
-  source: "ipc" | "board" | "system";
-  message: string;
+export interface AppSettings {
+  telemetryPeriodMs: number;
+  responseTimeoutMs: number;
+  jogPeriodMs: number;
+  discoveryPeriodS: number;
+  nodeNames: Record<string, string>;
 }
 
 export interface AppSnapshot {
+  adapter: AdapterStatus;
   ipcClientConnected: boolean;
-  boards: BoardStatus[];
-  logs: AppLogEntry[];
+  nodes: NodeView[];
+  settings: AppSettings;
 }
 
-export interface CommandRequestFrame {
-  id: number;
-  type: "command";
-  boardId: string;
-  axis: number;
-  command: ControlCommand;
-  args?: unknown[];
+export interface LogEntry {
+  timestamp: number;
+  level: "info" | "warn" | "error";
+  source: "system" | "adapter" | "node" | "ipc" | "ui" | "can";
+  nodeId?: number;
+  text: string;
 }
 
-export interface EstopRequestFrame {
-  id: number;
-  type: "estop";
+export interface NodeEvent {
+  nodeId: number;
+  event: string;
+  [key: string]: unknown;
 }
 
-export interface ResultFrame extends CommandResult {
-  id: number;
-  type: "result";
-}
-
-export interface EstopResultFrame extends EstopResult {
-  id: number;
-  type: "estop_result";
-}
-
-export interface EventFrame extends ControlEvent {
-  type: "event";
-}
-
-export interface ConnectionChangedFrame {
-  type: "connection_changed";
-  boards: BoardStatus[];
+export interface EstopResult {
+  results: Array<{ nodeId: number; ok: boolean; error?: string }>;
 }

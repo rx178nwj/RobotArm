@@ -8,26 +8,151 @@
 </head>
 <body>
   <header>
-    <div>
-      <p class="eyebrow">ROBOTARM2 / CONTROL SERVICE</p>
-      <h1>Control App</h1>
+    <div class="brand">
+      <p class="eyebrow">ROBOTARM2 · CAN MASTER</p>
+      <h1>Robot Arm Control</h1>
     </div>
-    <div id="ipc-status" class="status disconnected"><span></span> IPC 未接続</div>
+    <div class="status-strip">
+      <span class="pill" id="st-adapter"><i></i>アダプタ <b>—</b></span>
+      <span class="pill" id="st-bus"><i></i>バス <b>—</b></span>
+      <span class="pill" id="st-ipc"><i></i>モニタアプリ <b>—</b></span>
+      <small id="st-counters"></small>
+    </div>
+    <div class="global-ops">
+      <button id="all-stop">全停止（減速）</button>
+      <button id="all-disable">全脱力</button>
+      <button id="estop" class="estop" title="Esc キーでも実行">ESTOP <small>Esc</small></button>
+    </div>
   </header>
+  <div id="warn-band" class="warn-band" hidden></div>
+
   <main>
-    <section>
-      <div class="section-title">
-        <h2>SteppingMotorDriver</h2>
-        <span id="board-count">0 boards</span>
+    <section class="panel">
+      <div class="panel-title">
+        <h2>ノード</h2>
+        <div class="toolbar"><small id="adapter-error" class="error-text"></small><button id="rediscover" class="small">再探索</button></div>
       </div>
-      <div id="boards" class="boards"><p class="empty">接続中の基板はありません</p></div>
+      <table class="data-table node-table">
+        <thead><tr><th>ID</th><th>名前</th><th>接続</th><th>FW</th><th>STATE</th><th>関節角度</th><th>センサ</th><th>位置</th><th>関節0°</th><th>リミット</th><th>VM</th><th>注意</th><th>最後の操作</th></tr></thead>
+        <tbody id="node-rows"></tbody>
+      </table>
     </section>
-    <section class="log-section">
-      <div class="section-title"><h2>Activity</h2><span>直近 200 件</span></div>
-      <div id="logs" class="logs"><p class="empty">ログはありません</p></div>
-    </section>
+
+    <div class="detail-grid">
+      <section class="panel">
+        <div class="panel-title"><h2 id="detail-title">ノード</h2><span id="detail-state" class="state">—</span></div>
+        <div id="detail-status"></div>
+      </section>
+
+      <section class="panel" id="ops">
+        <div class="panel-title"><h2>操作</h2><small id="ops-note"></small></div>
+        <div class="row">
+          <button data-cmd="ENABLE">励磁 ON</button>
+          <button data-cmd="DISABLE">脱力</button>
+          <button data-cmd="STOP">停止</button>
+          <button data-cmd="CLEAR_FAULT">異常解除</button>
+        </div>
+        <div class="group">
+          <label>ジョグ <small>押している間だけ</small></label>
+          <div class="row">
+            <input id="jog-speed" type="number" step="1" value="10" min="0.1"><span class="unit">°/s</span>
+            <small id="jog-steps" class="unit"></small>
+            <button class="jog" data-jog="-1">◀ −</button><button class="jog" data-jog="1">+ ▶</button>
+          </div>
+        </div>
+        <div class="group">
+          <label>関節角度</label>
+          <div class="row">
+            <input id="rel-deg" type="number" step="0.1" value="1"><span class="unit">°</span>
+            <button data-rel="-1">− 回転</button><button data-rel="1">+ 回転</button>
+          </div>
+          <div class="row">
+            <input id="abs-deg" type="number" step="0.1" placeholder="目標"><span class="unit">°</span>
+            <button id="moveto-deg">目標へ移動</button>
+          </div>
+        </div>
+        <details class="group">
+          <summary>ステップ指定・原点復帰</summary>
+          <div class="row">
+            <input id="steps" type="number" step="1" value="200"><span class="unit">step</span>
+            <button data-step="MOVE">相対</button><button data-step="MOVETO">絶対</button>
+          </div>
+          <div class="row"><span class="unit">原点復帰</span><button data-home="NEG">− 側</button><button data-home="POS">+ 側</button></div>
+        </details>
+        <div class="group">
+          <label>位置の確定</label>
+          <div class="row"><button id="sync">センサから位置を合わせる</button></div>
+        </div>
+        <p id="ops-msg" class="message"></p>
+      </section>
+    </div>
+
+    <div class="detail-grid">
+      <section class="panel">
+        <div class="panel-title"><h2>関節設定</h2><button id="joint-save" class="small">書き込み</button></div>
+        <div id="joint-band" class="band"></div>
+        <div class="form">
+          <label>関節0°の出力軸角度 <span><input id="j-zeroDeg" type="number" step="0.01"> °</span></label>
+          <label>可動範囲 最小 <span><input id="j-limitMinDeg" type="number" step="0.1"> °</span></label>
+          <label>可動範囲 最大 <span><input id="j-limitMaxDeg" type="number" step="0.1"> °</span></label>
+          <label>ジョグ停止の余裕 <span><input id="j-marginDeg" type="number" step="0.1"> °</span></label>
+          <label>センサ監視の許容差 <span><input id="j-sensorToleranceDeg" type="number" step="0.1"> °</span></label>
+          <label title="RUN_CURRENT・HOLD_CURRENT にこれを超える値を書き込もうとすると拒否します。空欄は上限なし">電流上限（運転・保持） <span><input id="j-currentLimitMa" type="number" step="50" min="250" max="3000" placeholder="なし"> mA</span></label>
+          <label class="check"><input id="j-limitsEnabled" type="checkbox"> ソフトリミットを有効にする</label>
+        </div>
+        <div class="row"><button id="joint-zero">現在の姿勢を関節0°にする</button></div>
+        <details class="help-box">
+          <summary>関節設定の手順</summary>
+          <ol>
+            <li>関節を可動範囲の中央付近に置き、出力軸角度が 0°・360° 付近でないことを確かめる。0° をまたぐ場合は SENSOR_OFFSET を調整して保存し、「センサから位置を合わせる」。</li>
+            <li>関節を基準姿勢（DH の 0°）に合わせ、「現在の姿勢を関節0°にする」。</li>
+            <li>可動範囲を入力し、ソフトリミットを有効にして「書き込み」。</li>
+            <li>小さな角度で回転し、向きが DH の定義と合うか確かめる。合わない場合は FLAGS の方向反転とセンサ DIR を合わせて変え、手順 2 からやり直す。</li>
+          </ol>
+        </details>
+        <p id="joint-msg" class="message"></p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-title">
+          <h2>ノード設定</h2>
+          <div class="toolbar">
+            <button id="set-read" class="small">読み直す</button>
+            <button id="set-save" class="small">保存</button>
+            <button id="set-load" class="small">Flashから読込</button>
+            <button id="set-factory" class="small">工場出荷値</button>
+          </div>
+        </div>
+        <div id="set-notice"></div>
+        <div class="row"><button id="apply-recommended" class="small">推奨: COMM_TIMEOUT=500 ms を書いて保存</button></div>
+        <table class="data-table"><thead><tr><th>項目</th><th>現在値</th><th>新しい値</th><th></th></tr></thead><tbody id="set-rows"></tbody></table>
+        <p id="set-msg" class="message"></p>
+      </section>
+    </div>
+
+    <div class="detail-grid">
+      <section class="panel">
+        <div class="panel-title"><h2>アプリ設定</h2><button id="app-save" class="small">保存</button></div>
+        <div class="form">
+          <label>テレメトリ周期 <span><input id="a-telemetryPeriodMs" type="number" min="50" max="1000"> ms</span></label>
+          <label>CAN 応答待ち <span><input id="a-responseTimeoutMs" type="number" min="10" max="500"> ms</span></label>
+          <label>ジョグ中の読み出し周期 <span><input id="a-jogPeriodMs" type="number" min="10" max="100"> ms</span></label>
+          <label>探索周期 <span><input id="a-discoveryPeriodS" type="number" min="1" max="10"> s</span></label>
+        </div>
+        <h3>ノードの表示名</h3>
+        <div id="names" class="names"></div>
+        <p id="app-msg" class="message"></p>
+      </section>
+      <section class="panel">
+        <div class="panel-title">
+          <h2>ログ</h2>
+          <div class="toolbar"><label class="check"><input id="trace" type="checkbox"> CAN フレームトレース</label><button id="log-clear" class="small">クリア</button></div>
+        </div>
+        <pre id="log" class="log"></pre>
+      </section>
+    </div>
   </main>
-  <footer>状態表示専用 — モーション操作UIは Phase 1 の対象外です</footer>
+  <script src="numeric-input.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>
