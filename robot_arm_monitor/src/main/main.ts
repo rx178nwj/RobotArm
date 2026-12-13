@@ -7,8 +7,14 @@ import { EventLogger, TelemetryCsvLogger } from "./csv-logger";
 import { DhLabService } from "./dh-lab-service";
 import type { HardwareAxisStatus, HardwareLink, LabState, OutputTarget } from "./dh-lab-service";
 
-/** 実機出力: ステップ位置の関節角度とセンサの関節角度の許容差 [deg]（超えたら送信不可） */
-const HARDWARE_STEP_SENSOR_TOLERANCE_DEG = 5;
+/**
+ * 実機出力ではセンサの関節角度を正とする。ギアのバックラッシュ・歪みでステップ位置の関節角度とは必ずずれるので、
+ * MOVETO_DEG（ステップ位置基準）には「目標 + (ステップ位置の関節角度 − センサの関節角度)」を送り、センサが目標に来るようにする。
+ */
+/** センサの目標をソフトリミットの内側に収めるときの余裕 [deg]（制御アプリと補正に使うテレメトリの時刻差・ステップ丸めで越えないように） */
+const SOFT_LIMIT_INSET_DEG = 0.5;
+const sensorCompensatedTarget = (qDeg: number, stepJointDeg: number | null, sensorJointDeg: number | null): number =>
+  stepJointDeg === null || sensorJointDeg === null ? qDeg : qDeg + (stepJointDeg - sensorJointDeg);
 import { MonitorService } from "./monitor-service";
 import { SettingsStore } from "./settings-store";
 
@@ -83,10 +89,7 @@ const hardwareLink: HardwareLink = {
       if (Math.abs(q) > 180 || (t.joint.jointDeg !== null && Math.abs(t.joint.jointDeg) > 180)) {
         return fail(`関節角度 ${q.toFixed(1)}°（${wrap180(q).toFixed(1)}° 相当）が出力軸センサの ±180°（原点の反対側）をまたいでいます。制御アプリで SENSOR_OFFSET を調整して原点を可動範囲の中央付近へ移し、SYNC_POSITION・関節0°設定をやり直してください（関節0° Z=${t.joint.zeroDeg ?? "—"}°）`);
       }
-      // 指令はステップ位置基準、監視はセンサ基準。両者がずれていると目標と違う位置へ動く
-      if (t.joint.jointDeg !== null && Math.abs(t.joint.jointDeg - q) > HARDWARE_STEP_SENSOR_TOLERANCE_DEG) {
-        return fail(`ステップ位置の関節角度 ${t.joint.jointDeg.toFixed(1)}° とセンサの ${q.toFixed(1)}° がずれています（停止中に SYNC_POSITION で合わせてください）`);
-      }
+      // ステップ位置とセンサのずれ（バックラッシュ・歪み）は送信不可にしない。moveTo でセンサ基準に補正して送る
       if (t.joint.limitsEnabled && t.joint.limitMinDeg !== null && t.joint.limitMaxDeg !== null && (q < t.joint.limitMinDeg || q > t.joint.limitMaxDeg)) return fail("可動範囲外");
       return { label, ready: true, qDeg: q };
     });
@@ -94,7 +97,22 @@ const hardwareLink: HardwareLink = {
   moveTo: async (index, qDeg) => {
     const axis = monitor.getSnapshot().axes[index];
     if (!axis) return { ok: false, error: "NOT_CONNECTED", message: "軸マッピングにありません" };
-    return monitor.executeCommand({ axisId: axis.axisId, command: "MOVETO_DEG", args: [qDeg] }, { quiet: true });
+    const joint = axis.telemetry?.joint;
+    // 制御アプリのソフトリミット判定もセンサ基準（CONTROL_APP_REQUIREMENTS §4.7.4）。センサの目標 q をリミット内
+    // （ステップ丸め・センサ分解能の分だけ内側）に収めてから、ステップ位置とのずれを補正して送る
+    let sensorTarget = qDeg;
+    if (joint?.limitsEnabled && joint.limitMinDeg !== null && joint.limitMaxDeg !== null && joint.limitMinDeg < joint.limitMaxDeg) {
+      const inset = Math.min(SOFT_LIMIT_INSET_DEG, (joint.limitMaxDeg - joint.limitMinDeg) / 2);
+      sensorTarget = Math.max(joint.limitMinDeg + inset, Math.min(joint.limitMaxDeg - inset, qDeg));
+    }
+    let target = sensorCompensatedTarget(sensorTarget, joint?.jointDeg ?? null, joint?.sensorJointDeg ?? null);
+    target = Math.round(target * 1000) / 1000;
+    const result = await monitor.executeCommand({ axisId: axis.axisId, command: "MOVETO_DEG", args: [target] }, { quiet: true });
+    if (!result.ok && result.error === "SOFT_LIMIT") {
+      const f = (v: number | undefined): string => typeof v === "number" ? `${v.toFixed(1)}°` : "—";
+      return { ...result, message: `目標 ${qDeg.toFixed(1)}°（送信 ${target.toFixed(1)}°）が範囲 ${f(result.limitMinDeg)}〜${f(result.limitMaxDeg)} の外（判定値 ${f(result.targetDeg)}）` };
+    }
+    return result;
   },
   stop: async indices => {
     const axes = monitor.getSnapshot().axes;
