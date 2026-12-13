@@ -58,11 +58,19 @@ namespace DhLabUi {
   }
   function render(preserveRows = false): void {
     const config = state.config;
-    element("dh-mode").textContent = `${state.mode} · ${state.connected ? "Mock 接続中" : "未接続"}${state.estopped ? " · STOP" : ""}`;
+    const hw = state.output === "hardware";
+    const target = hw ? "実機" : "Mock";
+    element("dh-mode").textContent = `${state.mode} · ${target} ${state.connected ? "接続中" : "未接続"}${state.estopped ? " · STOP" : ""}`;
+    element("dh-mode").className = state.estopped ? "state dh-stop" : hw && state.mode === "Armed" ? "state dh-hw-armed" : "state";
+    const output = element<HTMLSelectElement>("dh-output");
+    output.value = state.output;
+    output.disabled = state.mode === "Armed";
+    output.querySelector<HTMLOptionElement>('option[value="hardware"]')!.disabled = !state.hardwareAvailable;
+    element("dh-send").textContent = `${target} へ送信`;
     element<HTMLButtonElement>("dh-send").disabled = state.mode !== "Armed" || !state.connected || state.estopped;
     element<HTMLButtonElement>("dh-arm").disabled = state.mode === "Armed" || !state.connected || state.estopped;
     element<HTMLButtonElement>("dh-clear-stop").disabled = !state.estopped;
-    element("dh-connect").textContent = state.connected ? "Mock 切断" : "Mock 接続";
+    element("dh-connect").textContent = state.connected ? `${target} 切断` : `${target} 接続`;
     element("dh-arm").textContent = state.mode === "Armed" ? "Preview に戻す" : "Armed に切替";
     const saveState = element("dh-save-state");
     saveState.textContent = state.dirty ? "未保存の変更あり" : "保存済み";
@@ -320,7 +328,15 @@ namespace DhLabUi {
       run(() => api.dhLabAdoptActual(), true);
     };
     element("dh-connect").onclick = () => run(() => state.connected ? api.dhLabDisconnect() : api.dhLabConnect());
-    element("dh-arm").onclick = () => run(() => state.mode === "Armed" ? api.dhLabDisarm() : api.dhLabArm());
+    element("dh-arm").onclick = () => {
+      if (state.mode !== "Armed" && state.output === "hardware"
+        && !api.confirm("実機出力を Armed にします。以後、目標 q の変更（表・スライダー・3D シミュレーションからの反映）が実機のモーターへ送られ、ロボットが動きます。\n周囲の安全と非常停止の手段を確認しましたか？")) return;
+      run(() => state.mode === "Armed" ? api.dhLabDisarm() : api.dhLabArm());
+    };
+    element<HTMLSelectElement>("dh-output").onchange = event => {
+      const value = (event.target as HTMLSelectElement).value;
+      run(() => api.dhLabOutput(value));
+    };
     element("dh-send").onclick = () => run(() => api.dhLabSend());
     element("dh-estop").onclick = () => run(() => api.dhLabEstop());
     element("dh-clear-stop").onclick = () => run(() => api.dhLabClearStop());

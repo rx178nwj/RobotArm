@@ -25,6 +25,7 @@
       <span id="sim-lab-state" class="state">Lab: —</span>
       <span id="sim-motion-state" class="state">—</span>
       <span id="sim-floor-state" class="state">床干渉: —</span>
+      <button id="sim-estop" class="estop sim-estop" title="Lab の出力を止め、出力先が実機なら制御アプリの全ノード ESTOP を送ります">Emergency Stop</button>
     </div>
   </header>
 
@@ -47,7 +48,7 @@
         <label class="check"><input type="checkbox" data-toggle="floor" checked> 床・グリッド</label>
       </div>
       <div id="sim-viewport" class="sim-viewport" tabindex="0" aria-label="ロボットの 3D シミュレーション表示"></div>
-      <p class="control-help">左ドラッグ: 回転 · ホイール: ズーム · 右ドラッグ / Shift+左ドラッグ: 移動。実体（青灰）= シミュレーション上のロボット、水色の半透明 = Lab の目標姿勢、紫の半透明 = 実機（CAN ノードのモーター角度）、灰色 = 固定 θ のみ。座標系は X 赤 · Y 緑 · Z 青。</p>
+      <p class="control-help">左ドラッグ: 回転 · ホイール: ズーム · 右ドラッグ / Shift+左ドラッグ: 移動。実体（青灰）= シミュレーション上のロボット、水色の半透明 = Lab の目標姿勢、紫の半透明 = 実機（0 位置設定済みの関節角度（センサ））、灰色 = 固定 θ のみ。座標系は X 赤 · Y 緑 · Z 青。</p>
     </section>
 
     <aside class="sim-side">
@@ -70,7 +71,7 @@
 
       <section class="panel" id="sim-ik-panel">
         <div class="panel-title"><h2>手先目標（ヤコビ制御）</h2><span id="sim-ik-state" class="state">無効</span></div>
-        <p class="control-help">追従を「ヤコビ行列（手先目標）」にすると、手先の位置・姿勢誤差 e から q̇ = J<sup>T</sup>(JJ<sup>T</sup>+λ²I)<sup>-1</sup>·Kp·e（減衰最小二乗法）で関節速度を求め、目標へ近づけます。特異点近傍では λ を自動で増やし、可動範囲端の関節は固定して残りで解きます。動作は画面内だけで、Lab・Mock・実機へは送信しません。</p>
+        <p class="control-help">追従を「ヤコビ行列（手先目標）」にすると、手先の位置・姿勢誤差 e から q̇ = J<sup>T</sup>(JJ<sup>T</sup>+λ²I)<sup>-1</sup>·Kp·e（減衰最小二乗法）で関節速度を求め、目標へ近づけます。特異点近傍では λ を自動で増やし、可動範囲端の関節は固定して残りで解きます。下の「連続反映」をオンにしたときだけ sim の q を Lab の目標へ送ります（Lab が Armed なら Mock / 実機へ出力）。</p>
         <div class="sim-form">
           <label>目標 <select id="sim-ik-source"><option value="manual">手動（XYZ / RPY）</option><option value="lab">Lab 目標 q の手先姿勢</option></select></label>
         </div>
@@ -93,6 +94,11 @@
           <button class="small" data-ik-jog="4:-1">−P</button><button class="small" data-ik-jog="4:1">+P</button>
           <button class="small" data-ik-jog="5:-1">−Yaw</button><button class="small" data-ik-jog="5:1">+Yaw</button>
         </div>
+        <div class="sim-stream">
+          <label class="check"><input id="sim-stream" type="checkbox"> シミュレーションの q を Lab の目標へ連続反映（Lab が Armed なら Mock / 実機へ出力）</label>
+          <span id="sim-stream-state" class="state">反映: 停止</span>
+        </div>
+        <p class="control-help">連続反映はヤコビ行列・手動目標のときだけ使えます。開始時にシミュレーションを Lab の目標 q に合わせ、以後 100 ms ごとに sim の q を Lab へ送ります。実機へ出すには、メイン画面の DH Robot Lab で出力先「実機」→ 接続 →「実機姿勢を目標 q に取り込む」→ Armed にしてから反映を開始してください。実機は sim より遅れて追従するため、最大並進速度・関節速度は控えめに設定してください。Lab が出力を止めた（Preview に戻った）ときは反映も止まります。</p>
         <div class="ctl-row"><button id="sim-ik-from-ee" class="small">現在の手先を目標に</button><button id="sim-ik-apply-lab" class="small" title="シミュレーションの関節角を Lab の目標 q に適用します（Preview に戻ります）">sim の q を Lab へ</button></div>
         <div class="sim-form">
           <label class="check"><input id="sim-ik-orient" type="checkbox" checked> 姿勢も合わせる（6 自由度。外すと位置のみ）</label>

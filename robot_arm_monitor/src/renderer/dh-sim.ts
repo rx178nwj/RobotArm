@@ -49,6 +49,9 @@ namespace DhSim {
   };
   const resetIkProgress = (): void => { ik.converged = ik.stalled = false; ik.bestError = Infinity; ik.improvedAt = 0; };
   const IK_POS_TOL_MM = 0.5, IK_ORI_TOL_DEG = 0.2;
+  // sim の q を Lab の目標へ連続反映（Lab が Armed なら Mock / 実機へ出力される）
+  const STREAM_PERIOD_MS = 100;
+  const stream = { on: false, busy: false, lastAt: 0, last: [] as number[] };
   const show = { target: true, actual: true, fixed: false, frames: true, labels: true, trail: true, workspace: false, floor: true };
 
   const element = <E extends HTMLElement>(id: string): E => document.getElementById(id) as E;
@@ -486,6 +489,7 @@ namespace DhSim {
     } catch { waypoints = []; }
   }
   function apply(next: State): void {
+    const wasArmed = state?.mode === "Armed";
     const axisCountChanged = !state || state.config.axes.length !== next.config.axes.length;
     const labelChanged = !state || state.config.jointIndexBase !== next.config.jointIndexBase;
     state = next;
@@ -496,9 +500,15 @@ namespace DhSim {
     if (show.workspace) sampleWorkspace();
     if (ik.source === "lab") { resetIkProgress(); }
     renderIkInputs();
+    const target = state.output === "hardware" ? "実機" : "Mock";
     const lab = element("sim-lab-state");
-    lab.textContent = `Lab: ${state.mode} · ${state.connected ? "Mock 接続中" : "Mock 未接続"}${state.estopped ? " · STOP" : ""}${state.dirty ? " · 未保存" : ""}`;
-    lab.className = state.estopped ? "state sim-bad" : state.mode === "Armed" ? "state sim-warn" : "state";
+    lab.textContent = `Lab: ${state.mode} · ${target} ${state.connected ? "接続中" : "未接続"}${state.estopped ? " · STOP" : ""}${state.dirty ? " · 未保存" : ""}`;
+    lab.className = state.estopped ? "state sim-bad" : state.mode === "Armed" ? (state.output === "hardware" ? "state sim-live" : "state sim-warn") : "state";
+    if (stream.on && wasArmed && state.mode !== "Armed") {
+      setStream(false);
+      message(`Lab が出力を止めたため連続反映を停止しました: ${state.log[0] ?? ""}`, true);
+    }
+    renderStream();
   }
   let actualBusy = false;
   function pollActual(): void {
@@ -579,6 +589,7 @@ namespace DhSim {
         renderWaypoints();
       }
     }
+    pushStream(now);
     const radius = linkRadius();
     const simPose = window.dhLab.pose(state.config, false, simQ);
     const hits = floorHits(simPose);
@@ -668,12 +679,59 @@ namespace DhSim {
     requestAnimationFrame(frame);
     (window as unknown as { dhSimReady: boolean }).dhSimReady = true;
   }
+  function renderStream(): void {
+    const badge = element("sim-stream-state");
+    const usable = follow === "jacobian" && ik.source === "manual";
+    element<HTMLInputElement>("sim-stream").checked = stream.on;
+    element<HTMLInputElement>("sim-stream").disabled = !usable && !stream.on;
+    if (!stream.on) { badge.textContent = "反映: 停止"; badge.className = "state"; return; }
+    const out = state.mode === "Armed" ? (state.output === "hardware" ? "実機へ出力中" : "Mock へ出力中") : "Lab のみ（Preview）";
+    badge.textContent = `反映: ${out}`;
+    badge.className = state.mode === "Armed" && state.output === "hardware" ? "state sim-live" : "state sim-warn";
+  }
+  function setStream(on: boolean): void {
+    stream.on = on; stream.busy = false; stream.lastAt = 0;
+    if (on) {
+      // 開始時は sim を Lab の目標 q（= 実機に合わせた姿勢）に合わせ、目標も現在の手先にする（いきなり動かない）
+      simQ = labQ();
+      stream.last = [...simQ];
+      setIkTargetFromEe();
+    }
+    renderStream();
+  }
+  /** sim の q が変わっていれば STREAM_PERIOD_MS ごとに Lab へ送る（応答待ちの間は送らない） */
+  function pushStream(now: number): void {
+    if (!stream.on || stream.busy || now - stream.lastAt < STREAM_PERIOD_MS) return;
+    if (follow !== "jacobian" || (ik.source !== "manual")) { setStream(false); message("ヤコビ行列・手動目標以外に切り替えたため連続反映を停止しました"); return; }
+    if (stream.last.length === simQ.length && simQ.every((q, i) => Math.abs(q - stream.last[i]) < 1e-3)) return;
+    const q = simQ.map(v => Math.round(v * 1000) / 1000);
+    stream.busy = true; stream.lastAt = now; stream.last = q;
+    void api.dhLabStream(q).then(next => apply(next))
+      .catch(error => { setStream(false); message(`連続反映を停止しました: ${error instanceof Error ? error.message : String(error)}`, true); })
+      .finally(() => { stream.busy = false; });
+  }
   function bindIk(): void {
+    element<HTMLInputElement>("sim-stream").onchange = event => {
+      const input = event.target as HTMLInputElement;
+      if (!input.checked) { setStream(false); return; }
+      if (follow !== "jacobian" || ik.source !== "manual") { input.checked = false; message("連続反映は追従「ヤコビ行列」・目標「手動」のときだけ使えます", true); return; }
+      if (state.mode === "Armed" && state.output === "hardware"
+        && !api.confirm("実機出力が Armed です。シミュレーションの動きが実機のモーターへ送られ、ロボットが動きます。開始しますか？")) { input.checked = false; return; }
+      setStream(true);
+      message("");
+    };
+    element("sim-estop").onclick = () => {
+      setStream(false);
+      playIndex = -1; playDwellUntil = 0; renderWaypoints();
+      void api.dhLabEstop().then(next => { apply(next); message("Emergency Stop を送りました（停止解除はメイン画面の DH Robot Lab で）", true); })
+        .catch(error => message(error instanceof Error ? error.message : String(error), true));
+    };
     element<HTMLSelectElement>("sim-ik-source").onchange = event => {
       ik.source = (event.target as HTMLSelectElement).value as typeof ik.source;
       if (ik.source === "manual" && !ik.target) setIkTargetFromEe();
       resetIkProgress();
       renderIkInputs();
+      renderStream();
     };
     document.querySelectorAll<HTMLInputElement>("[data-ik-field]").forEach(input => {
       input.onchange = () => {
@@ -737,6 +795,7 @@ namespace DhSim {
       if (follow === "jacobian" && !ik.target) setIkTargetFromEe();
       resetIkProgress(); ik.result = null;
       renderIkInputs();
+      renderStream();
     };
     bindIk();
     element<HTMLInputElement>("sim-speed").onchange = event => {

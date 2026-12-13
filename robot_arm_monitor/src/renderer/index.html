@@ -260,11 +260,12 @@
           <label>関節名 <select id="dh-index"><option value="0">J0 start</option><option value="1">J1 start</option></select></label>
           <label>描画 <select id="dh-view"><option value="overlay">重ね合わせ</option><option value="commanded">theta + q</option><option value="fixed">固定 theta のみ</option><option value="actual">実機のみ</option></select></label>
           <label>実機角度 <select id="dh-actual-source" title="制御アプリで 0 位置設定済みの関節角度（センサ）をそのまま q として実機姿勢を描く"><option value="sensor">関節角度（センサ, 0位置設定済み）</option><option value="off">表示しない</option></select></label>
-          <button id="dh-connect">Mock 接続</button><button id="dh-arm">Armed に切替</button><button id="dh-send">Mock へ送信</button><button id="dh-estop" class="danger">Emergency Stop</button><button id="dh-clear-stop">停止解除</button>
+          <label>出力先 <select id="dh-output" title="Lab の目標 q の送信先"><option value="mock">Mock（実機へは出力しない）</option><option value="hardware">実機（制御アプリ経由 MOVETO_DEG）</option></select></label>
+          <button id="dh-connect">Mock 接続</button><button id="dh-arm">Armed に切替</button><button id="dh-send">Mock へ送信</button><button id="dh-estop" class="danger estop">Emergency Stop</button><button id="dh-clear-stop">停止解除</button>
         </div>
-        <p class="control-help">初期状態は Preview です。Lab の送信先は Mock のみです。実機への送信は実装していません。</p>
+        <p class="control-help">初期状態は Preview です。出力先「実機」では、Armed 中の目標 q を軸マッピング i 番目のノードへ制御アプリの MOVETO_DEG（関節 0° 基準の絶対角度）で 100 ms ごとに送ります。Armed にできるのは、送る全軸が ENABLED・関節 0° 設定済み・位置確定・センサ有効で、目標 q と実機の関節角度の差が 3° 以内のときだけです（先に「実機姿勢を目標 q に取り込む」）。送信時に目標と実機の差が 20° を超えた・ノードが拒否した・FAULT/脱力/切断を検出した場合は Preview に戻して全軸 STOP します。Emergency Stop は制御アプリの全ノード ESTOP です。</p>
         <div class="dh-toolbar dh-actual-bar"><span id="dh-actual-state" class="state">実機: —</span><button id="dh-adopt-actual" title="実機の関節角度（センサ, 0位置設定済み）を目標 q に取り込む（Preview に戻ります）">実機姿勢を目標 q に取り込む</button></div>
-        <p class="control-help">実機姿勢（紫）は、軸マッピングの i 番目の軸を DH の i 番目の関節として、ノードのモーター角度から q = joint zero + direction × (motor − motor zero) ÷ gearRatio で求めます。ノードの角度は出力軸角度（ギヤ比換算済み）なので、通常 gearRatio は 1 にしてください。合わせ方: 実機を既知の姿勢（例: 直立）に置き、表の q をその姿勢に合わせてから「motor zero を補正」→ 向きが逆の軸は direction を切り替え → 保存。</p>
+        <p class="control-help">実機姿勢（紫）は、軸マッピングの i 番目の軸を DH の i 番目の関節とし、制御アプリで 0 位置設定済みの関節角度（センサ）をそのまま q として描きます。実機出力も同じ基準（q = MOVETO_DEG の角度）です。DH の q の向き・0° と実機の関節 0°・回転方向が一致していることを、実機出力の前に低速で確認してください。</p>
         <p id="dh-message" class="message" aria-live="polite"></p>
         <div class="dh-table-wrap"><table class="dh-table"><thead><tr><th>Joint</th><th>q</th><th>スライダー</th><th>motorAngle</th><th>実機 motor → q</th><th>controlValue</th><th>thetaFixed</th><th>direction</th><th>gearRatio</th><th>joint min/max</th><th>状態</th><th>有効</th></tr></thead><tbody id="dh-rows"></tbody></table></div>
       </section>

@@ -30,6 +30,8 @@ interface Window {
     dhLabSend(): Promise<DhLabState>;
     dhLabEstop(): Promise<DhLabState>;
     dhLabClearStop(): Promise<DhLabState>;
+    dhLabOutput(target: string): Promise<DhLabState>;
+    dhLabStream(q: number[]): Promise<DhLabState>;
     /** 実機の関節角度（センサ, 0 位置設定済み）から求めた姿勢 */
     dhLabActual(): Promise<import("../shared/dh-lab").ActualPose>;
     dhLabAdoptActual(): Promise<DhLabState>;
@@ -753,7 +755,7 @@ async function writeJointConfig(): Promise<void> {
     && !confirmAction("ソフトリミットを無効にします。可動範囲外への移動指令も拒否されなくなります。よろしいですか？")) return;
   const result = await command(settingsAxis, "JOINT_CONFIG_SET", [config], "joint-message", "関節設定");
   if (result && !result.ok && result.error === "INVALID_JOINT_CONFIG") {
-    setMessage("joint-message", `${resultText(result)}（可動範囲が出力軸センサの0°をまたぐ場合は、ノード設定の SENSOR_OFFSET を調整してください）`, true);
+    setMessage("joint-message", `${resultText(result)}（可動範囲が出力軸センサの ±180°（原点の反対側）をまたぐ場合は、ノード設定の SENSOR_OFFSET で原点を可動範囲の中央付近へ移してください）`, true);
   }
 }
 

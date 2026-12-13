@@ -37,6 +37,10 @@
 .sim-wp-list li.empty { color: var(--muted); font-family: inherit; }
 .sim-info { margin: 4px 0 0; font: 11px/1.5 Consolas, monospace; color: #b8cad8; white-space: pre-wrap; background: #0c1522; border-radius: 8px; padding: 8px; }
 
+.sim-stream { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin: 4px 0; font-size: 12px; }
+.sim-stream label { color: #e8edf5; }
+.state.sim-live { color: #fff; background: #c83f56; border-color: #ff6262; }
+.sim-header-state .sim-estop { padding: 6px 16px; font-size: 13px; }
 .sim-ik-grid { display: grid; grid-template-columns: repeat(3, 1fr) 28px; gap: 6px; align-items: center; margin-bottom: 8px; font-size: 12px; color: #aab7ca; }
 .sim-ik-grid label { display: flex; gap: 4px; align-items: center; }
 .sim-ik-grid input { width: 100%; min-width: 0; padding: 4px 6px; font-size: 12px; }

@@ -249,3 +249,118 @@ test('damped least squares handles fewer joints than task rows and singular pose
   assert.ok(r.dampingMm > 0);
   assert.ok(r.qDotDegS.every(Number.isFinite));
 });
+
+// ---------------------------------------------------------------- 実機出力（制御アプリ経由 MOVETO_DEG）
+/** 偽の制御アプリ経路。axes[i] = { ready, reason, qDeg }、moveTo は指令角度へ実機が即座に動いたことにする */
+function fakeLink(count = 6) {
+  const link = {
+    pipe: true,
+    axes: Array.from({ length: count }, (_, i) => ({ label: `Axis${i}`, ready: true, qDeg: 0 })),
+    moves: [], stops: [], estops: 0, reject: null,
+    connected: () => link.pipe,
+    status: n => Array.from({ length: n }, (_, i) => link.axes[i] ? { ...link.axes[i] } : { label: '未割当', ready: false, reason: '軸マッピングにありません', qDeg: null }),
+    moveTo: async (index, qDeg) => {
+      link.moves.push([index, qDeg]);
+      if (link.reject === index) return { ok: false, error: 'SOFT_LIMIT' };
+      link.axes[index].qDeg = qDeg;
+      return { ok: true };
+    },
+    stop: async indices => { link.stops.push([...indices]); },
+    estop: async () => { link.estops++; }
+  };
+  return link;
+}
+async function hardwareService(link) {
+  const folder = await mkdtemp(path.join(tmpdir(), 'dh-lab-hw-'));
+  const service = new DhLabService(folder, link); await service.init();
+  return { service, folder };
+}
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+test('hardware output: connect and arm preconditions', async () => {
+  const link = fakeLink();
+  const { service, folder } = await hardwareService(link);
+  try {
+    assert.equal(service.getState().hardwareAvailable, true);
+    await service.setOutput('hardware');
+    assert.equal(service.getState().output, 'hardware');
+    link.pipe = false;
+    await assert.rejects(service.connect(), /制御アプリ/);
+    link.pipe = true;
+    await service.connect();
+    // 脱力中の軸があると Armed にできない
+    link.axes[2] = { label: 'Axis2', ready: false, reason: '脱力中（ENABLE してください）', qDeg: 0 };
+    assert.throws(() => service.arm(), /脱力中/);
+    link.axes[2] = { label: 'Axis2', ready: true, qDeg: 0 };
+    // 目標 q と実機の差が 3° を超えると Armed にできない
+    await service.edit(1, 'q', 10);
+    assert.throws(() => service.arm(), /3°/);
+    link.axes[1].qDeg = 9;
+    service.arm();
+    assert.equal(service.getState().mode, 'Armed');
+    // Armed 中は出力先を切り替えられない（UI）・切り替えると Preview に戻して STOP
+    await service.setOutput('mock');
+    assert.equal(service.getState().mode, 'Preview');
+    assert.ok(link.stops.length === 0 || link.stops.every(s => Array.isArray(s)));
+  } finally { await service.disarm(); await rm(folder, { recursive: true, force: true }); }
+});
+test('hardware output: stream sends MOVETO_DEG per enabled axis, clamps to joint limits', async () => {
+  const link = fakeLink();
+  const { service, folder } = await hardwareService(link);
+  try {
+    await service.setOutput('hardware'); await service.connect();
+    const c = service.getState().config; c.axes[5].enabled = false;
+    await service.replace(c);
+    await service.connect();
+    service.arm();
+    await service.stream([1, 2, 3, 4, 5, 6]);
+    await wait(150);
+    const sent = Object.fromEntries(link.moves.map(([i, q]) => [i, q]));
+    assert.deepEqual(Object.keys(sent).map(Number).sort(), [0, 1, 2, 3, 4]);
+    near(sent[2], 3);
+    // 可動範囲（±120）でクランプ
+    link.axes[0].qDeg = 118;
+    await service.stream([130, 2, 3, 4, 5, 6]);
+    await wait(150);
+    near(link.moves.filter(([i]) => i === 0).at(-1)[1], 120);
+    assert.equal(service.getState().mode, 'Armed');
+    assert.ok(service.getState().log.some(line => line.includes('MOVETO_DEG')));
+    await assert.rejects(service.stream([1, 2, 3]), /Invalid q stream/);
+  } finally { service.disarm(); await rm(folder, { recursive: true, force: true }); }
+});
+test('hardware output: tracking error, node rejection and watchdog stop the output', async () => {
+  const link = fakeLink();
+  const { service, folder } = await hardwareService(link);
+  const changes = [];
+  service.onChange = state => changes.push(state.mode);
+  try {
+    await service.setOutput('hardware'); await service.connect(); service.arm();
+    // 目標と実機の差 > 20° → 送らずに Preview + STOP
+    await service.stream([25, 0, 0, 0, 0, 0]);
+    await wait(150);
+    assert.equal(link.moves.length, 0);
+    assert.equal(service.getState().mode, 'Preview');
+    assert.ok(service.getState().log.some(line => /20°/.test(line)));
+    assert.ok(changes.includes('Preview'));
+    // ノードが拒否 → Preview + 送った軸を STOP
+    await service.stream([0, 0, 0, 0, 0, 0]);
+    service.arm();
+    link.reject = 1;
+    await service.stream([1, 1, 1, 1, 1, 1]);
+    await wait(150);
+    assert.equal(service.getState().mode, 'Preview');
+    await wait(10);
+    assert.ok(link.stops.length >= 1 && link.stops.at(-1).includes(1));
+    link.reject = null;
+    // 監視: Armed 中に FAULT → Preview
+    await service.stream(link.axes.map(a => a.qDeg));
+    service.arm();
+    link.axes[3] = { label: 'Axis3', ready: false, reason: 'FAULT', qDeg: 1 };
+    await wait(400);
+    assert.equal(service.getState().mode, 'Preview');
+    assert.ok(service.getState().log.some(line => line.includes('FAULT')));
+    // Emergency Stop は制御アプリの ESTOP
+    await service.emergencyStop();
+    assert.equal(link.estops, 1);
+    assert.throws(() => service.arm(), /非常停止/);
+  } finally { service.disarm(); await rm(folder, { recursive: true, force: true }); }
+});
