@@ -562,6 +562,14 @@ export class NodeBus extends EventEmitter {
     const deviationDeg = posDeg !== null && sensorValid && (sensorStatus & 0x10) !== 0 ? normalize180(posDeg - shaftDeg!) : null;
     const joint = this.joint(node.nodeId);
     const z = joint.zeroDeg;
+    const stepJointDeg = z !== null && posDeg !== null && node.positionConfirmed ? posDeg - z : null;
+    // SHAFT_ANGLE は ±180° で折り返すため、関節角度（センサ）は連続になるよう補正する。
+    // 位置確定済みならステップ換算の関節角度に最も近い等価角、そうでなければ ±180° に正規化する
+    const sensorJointDeg = z !== null && sensorValid
+      ? (stepJointDeg !== null
+        ? stepJointDeg + normalize180(shaftDeg! - z - stepJointDeg)
+        : normalize180(shaftDeg! - z))
+      : null;
     return {
       nodeId: node.nodeId,
       state: st[0], fault: st[1], status: st[2], cmdResult: st[3],
@@ -583,7 +591,7 @@ export class NodeBus extends EventEmitter {
         limitMinDeg: joint.limitMinDeg,
         limitMaxDeg: joint.limitMaxDeg,
         jointDeg: z !== null && posDeg !== null && node.positionConfirmed ? round3(posDeg - z) : null,
-        sensorJointDeg: z !== null && sensorValid ? round3(shaftDeg! - z) : null
+        sensorJointDeg: sensorJointDeg === null ? null : round3(sensorJointDeg)
       }
     };
   }
