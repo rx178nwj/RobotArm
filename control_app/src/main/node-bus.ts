@@ -784,6 +784,16 @@ export class NodeBus extends EventEmitter {
     return this.options.joints.get(nodeId);
   }
 
+  /**
+   * ステップ位置の関節角度 − センサの関節角度 [deg]（最新テレメトリ）。ソフトリミットはセンサ基準で判定するため、
+   * ステップ位置から求めた角度からこの値を引いてセンサの角度を予測する。ギアのバックラッシュ・歪みで必ず生じる。
+   * センサ無効・位置未確定など、どちらかが無いときは 0（ステップ位置で判定）。
+   */
+  private stepSensorOffsetDeg(node: NodeRuntime): number {
+    const j = node.telemetry?.joint;
+    return j && j.jointDeg !== null && j.sensorJointDeg !== null ? j.jointDeg - j.sensorJointDeg : 0;
+  }
+
   private async move(node: NodeRuntime, command: string, value: number): Promise<CommandResult> {
     const joint = this.joint(node.nodeId);
     const n = this.stepsPerRev(node);
@@ -810,7 +820,8 @@ export class NodeBus extends EventEmitter {
         // 相対移動は送る直前の POSITION から目標を決めて判定する
         const current = absolute ? 0 : decodeValue("i32", await this.readReg(node, REG.POSITION, 4));
         const finalSteps = absolute ? target : current + target;
-        const targetJoint = finalSteps * 360 / n - joint.zeroDeg;
+        // 判定はセンサ基準（§4.7.4）: ステップ位置の目標を、今のステップ位置とセンサのずれ分だけずらした関節角度で比べる
+        const targetJoint = finalSteps * 360 / n - joint.zeroDeg - this.stepSensorOffsetDeg(node);
         if (targetJoint < joint.limitMinDeg || targetJoint > joint.limitMaxDeg) {
           throw Object.assign(new RequestError("SOFT_LIMIT"), {
             limitMinDeg: joint.limitMinDeg, limitMaxDeg: joint.limitMaxDeg, targetDeg: round3(targetJoint)
@@ -846,7 +857,7 @@ export class NodeBus extends EventEmitter {
         if (checkLimits) {
           if (!node.positionConfirmed) throw new RequestError("POSITION_UNCONFIRMED");
           if (joint.zeroDeg === null || joint.limitMinDeg === null || joint.limitMaxDeg === null || !n) throw new RequestError("JOINT_NOT_CONFIGURED");
-          const current = decodeValue("i32", await this.readReg(node, REG.POSITION, 4)) * 360 / n - joint.zeroDeg;
+          const current = decodeValue("i32", await this.readReg(node, REG.POSITION, 4)) * 360 / n - joint.zeroDeg - this.stepSensorOffsetDeg(node);
           const blocked = speed > 0 ? current >= joint.limitMaxDeg - joint.marginDeg : current <= joint.limitMinDeg + joint.marginDeg;
           if (blocked) {
             throw Object.assign(new RequestError("SOFT_LIMIT"), {
@@ -887,7 +898,7 @@ export class NodeBus extends EventEmitter {
         const position = decodeValue("i32", await this.readReg(node, REG.POSITION, 4));
         const speed = decodeValue("i32", await this.readReg(node, REG.SPEED, 4));
         const stopSteps = position + Math.sign(speed) * (speed * speed) / (2 * decel);
-        const stopJoint = stopSteps * 360 / n - joint.zeroDeg;
+        const stopJoint = stopSteps * 360 / n - joint.zeroDeg - this.stepSensorOffsetDeg(node);
         const dir = Math.sign(speed || jog.velocity);
         const hit = dir > 0 ? stopJoint >= joint.limitMaxDeg - joint.marginDeg : stopJoint <= joint.limitMinDeg + joint.marginDeg;
         if (hit) {

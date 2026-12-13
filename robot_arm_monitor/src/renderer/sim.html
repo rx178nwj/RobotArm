@@ -98,7 +98,7 @@
           <label class="check"><input id="sim-stream" type="checkbox"> シミュレーションの q を Lab の目標へ連続反映（Lab が Armed なら Mock / 実機へ出力）</label>
           <span id="sim-stream-state" class="state">反映: 停止</span>
         </div>
-        <p class="control-help">連続反映はヤコビ行列・手動目標のときだけ使えます。開始時にシミュレーションを Lab の目標 q に合わせ、以後 100 ms ごとに sim の q を Lab へ送ります。実機へ出すには、メイン画面の DH Robot Lab で出力先「実機」→ 接続 →「実機姿勢を目標 q に取り込む」→ Armed にしてから反映を開始してください。実機は sim より遅れて追従するため、最大並進速度・関節速度は控えめに設定してください。Lab が出力を止めた（Preview に戻った）ときは反映も止まります。</p>
+        <p class="control-help">連続反映は、追従が「速度制限つき補間」（ウェイポイント再生中だけ送ります。Lab が Armed のとき「再生」で自動的に開始し、実機では最大 30 deg/s に抑えます）または「ヤコビ行列」・目標「手動」のときに使えます。開始時にシミュレーションを Lab の目標 q に合わせ、以後 100 ms ごとに sim の q を Lab へ送ります。実機へ出すには、メイン画面の DH Robot Lab で出力先「実機」→ 接続 →「実機姿勢を目標 q に取り込む」→ Armed にしてから反映を開始してください。実機は sim より遅れて追従するため、最大並進速度・関節速度は控えめに設定してください。Lab が出力を止めた（Preview に戻った）ときは反映も止まります。</p>
         <div class="ctl-row"><button id="sim-ik-from-ee" class="small">現在の手先を目標に</button><button id="sim-ik-apply-lab" class="small" title="シミュレーションの関節角を Lab の目標 q に適用します（Preview に戻ります）">sim の q を Lab へ</button></div>
         <div class="sim-form">
           <label class="check"><input id="sim-ik-orient" type="checkbox" checked> 姿勢も合わせる（6 自由度。外すと位置のみ）</label>

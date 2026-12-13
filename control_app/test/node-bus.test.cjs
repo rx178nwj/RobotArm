@@ -100,7 +100,9 @@ test("関節0°・ソフトリミット・ジョグ停止・センサ監視（§
 
   await bus.execute(0, "ENABLE", [], "ui");
   const soft = await bus.execute(0, "MOVETO_DEG", [30], "ui");
-  assert.deepEqual([soft.error, soft.limitMaxDeg, soft.targetDeg], ["SOFT_LIMIT", 20, 30]);
+  assert.deepEqual([soft.error, soft.limitMaxDeg], ["SOFT_LIMIT", 20]);
+  // 判定値はセンサ基準（センサ分解能 0.01° 程度のずれを含む）
+  assert.ok(Math.abs(soft.targetDeg - 30) < 0.05, `targetDeg=${soft.targetDeg}`);
   const softRel = await bus.execute(0, "MOVE_DEG", [-25], "ui");
   assert.equal(softRel.error, "SOFT_LIMIT");
   assert.equal((await bus.execute(0, "MOVETO_DEG", [5], "ui")).ok, true);
@@ -125,6 +127,21 @@ test("関節0°・ソフトリミット・ジョグ停止・センサ監視（§
   assert.equal((await bus.execute(0, "VEL", [800], "ui")).error, "SOFT_LIMIT");
   assert.equal((await bus.execute(0, "VEL", [-800], "ui")).ok, true, "範囲内へ戻る向きは受け付ける");
   await bus.execute(0, "STOP", [], "ui");
+  await waitFor(() => telemetry.get(0).speed === 0);
+
+  // ソフトリミットはセンサ基準：センサがステップ位置より 4° 小さい（バックラッシュ）とき、
+  // MOVETO_DEG 22（ステップ基準）はセンサ 18° 相当で受理、25 はセンサ 21° 相当で拒否
+  sim.nodes.get(0).sensorErrorDeg = -4;
+  await waitFor(() => Math.abs(telemetry.get(0).joint.jointDeg - telemetry.get(0).joint.sensorJointDeg - 4) < 0.05);
+  const softSensor = await bus.execute(0, "MOVETO_DEG", [25], "ui");
+  assert.equal(softSensor.error, "SOFT_LIMIT");
+  assert.ok(Math.abs(softSensor.targetDeg - 21) < 0.1, `targetDeg=${softSensor.targetDeg}`);
+  assert.equal((await bus.execute(0, "MOVETO_DEG", [22], "ui")).ok, true, "センサ基準で範囲内なら受理");
+  await waitFor(() => Math.abs(telemetry.get(0).joint.jointDeg - 22) < 0.05);
+  assert.equal((await bus.execute(0, "MOVETO_DEG", [10], "ui")).ok, true);
+  await waitFor(() => Math.abs(telemetry.get(0).joint.jointDeg - 10) < 0.05);
+  sim.nodes.get(0).sensorErrorDeg = 0;
+  await waitFor(() => Math.abs(telemetry.get(0).joint.jointDeg - telemetry.get(0).joint.sensorJointDeg) < 0.05);
 
   // 位置未確定なら移動を拒否
   assert.equal((await bus.execute(0, "SET_POSITION", [0], "ui")).ok, true);

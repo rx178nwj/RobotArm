@@ -35,6 +35,11 @@ namespace DhSim {
   let waypoints: Waypoint[] = [];
   let playIndex = -1;
   let playDwellUntil = 0;
+  /** 実機待ち（sim が実機より先行して進めない）の開始時刻と理由 */
+  let holdSince = 0;
+  let holdReason = "";
+  /** 実機待ちがこの時間続いたら再生を止めて理由を表示する [ms] */
+  const HW_HOLD_TIMEOUT_MS = 3000;
   const WP_KEY = "dh-sim-waypoints";
   // ヤコビ行列による手先目標追従（画面内のみ。Lab・Mock・実機へは送らない）
   const ik = {
@@ -51,7 +56,14 @@ namespace DhSim {
   const IK_POS_TOL_MM = 0.5, IK_ORI_TOL_DEG = 0.2;
   // sim の q を Lab の目標へ連続反映（Lab が Armed なら Mock / 実機へ出力される）
   const STREAM_PERIOD_MS = 100;
-  const stream = { on: false, busy: false, lastAt: 0, last: [] as number[] };
+  const stream = { on: false, busy: false, lastAt: 0, last: [] as number[], hot: false };
+  /** 実機へ連続反映中の速度制限つき補間の上限 [deg/s]（遅れて 20° の追従誤差上限に当たらないよう抑える） */
+  const HW_STREAM_MAX_DEG_S = 30;
+  /** 実機へ連続反映中、sim が実機の関節角度より先行してよい上限 [deg]（実機の追従誤差上限 20° に対する余裕） */
+  const HW_STREAM_MAX_LEAD_DEG = 8;
+  /** 連続反映が使える追従: 速度制限つき補間（ウェイポイント再生中のみ送る）／ヤコビ行列・手動目標 */
+  function streamUsable(): boolean { return follow === "trajectory" || (follow === "jacobian" && ik.source === "manual"); }
+  function hardwareStreaming(): boolean { return stream.on && state.mode === "Armed" && state.output === "hardware"; }
   const show = { target: true, actual: true, fixed: false, frames: true, labels: true, trail: true, workspace: false, floor: true };
 
   const element = <E extends HTMLElement>(id: string): E => document.getElementById(id) as E;
@@ -481,6 +493,13 @@ namespace DhSim {
     element<HTMLButtonElement>("sim-wp-play").disabled = !waypoints.length || playIndex >= 0;
     element<HTMLButtonElement>("sim-wp-stop").disabled = playIndex < 0;
   }
+  /** 再生を中断し、止まった理由（どのウェイポイントへ向かう途中か + 原因）を表示する */
+  function stopPlayback(reason: string): void {
+    const at = playIndex >= 0 ? `${playIndex + 1}/${waypoints.length}（${waypoints[playIndex]?.name ?? ""}）` : "";
+    playIndex = -1; playDwellUntil = 0; holdSince = 0;
+    renderWaypoints();
+    message(`再生を停止しました${at ? ` [${at}]` : ""}: ${reason}`, true);
+  }
   function saveWaypoints(): void { localStorage.setItem(WP_KEY, JSON.stringify(waypoints)); }
   function loadWaypoints(): void {
     try {
@@ -506,7 +525,9 @@ namespace DhSim {
     lab.className = state.estopped ? "state sim-bad" : state.mode === "Armed" ? (state.output === "hardware" ? "state sim-live" : "state sim-warn") : "state";
     if (stream.on && wasArmed && state.mode !== "Armed") {
       setStream(false);
-      message(`Lab が出力を止めたため連続反映を停止しました: ${state.log[0] ?? ""}`, true);
+      const why = `Lab が出力を止めました（Preview に戻りました）: ${state.log[0] ?? "理由不明"}`;
+      if (playIndex >= 0) stopPlayback(why);
+      else message(`連続反映を停止しました。${why}`, true);
     }
     renderStream();
   }
@@ -572,10 +593,20 @@ namespace DhSim {
     else {
       const diff = target.map((t, i) => t - simQ[i]);
       const maxDiff = Math.max(0, ...diff.map(Math.abs));
-      const stepDeg = speedDegS * dt;
+      const speed = hardwareStreaming() ? Math.min(speedDegS, HW_STREAM_MAX_DEG_S) : speedDegS;
+      // 実機が追従できる範囲に抑える: sim が実機の関節角度より HW_STREAM_MAX_LEAD_DEG 以上先行したら、実機が追いつくまで進めない
+      const lagging = hardwareStreaming() && actual
+        ? actual.axes.map((a, i) => ({ i, sim: simQ[i], hw: a.qDeg })).filter(x => x.hw !== null && x.sim !== undefined && Math.abs(x.sim - x.hw!) > HW_STREAM_MAX_LEAD_DEG)
+        : [];
+      const stepDeg = lagging.length ? 0 : speed * dt;
+      if (lagging.length) {
+        holdReason = `実機が追従していません: ${lagging.map(x => `${label(x.i)} sim ${fmt(x.sim, 1)}° / 実機 ${fmt(x.hw!, 1)}°（差 ${fmt(Math.abs(x.sim - x.hw!), 1)}° > ${HW_STREAM_MAX_LEAD_DEG}°）`).join(" · ")}`;
+        if (!holdSince) holdSince = now;
+        else if (playIndex >= 0 && now - holdSince > HW_HOLD_TIMEOUT_MS) stopPlayback(`${waypoints[playIndex]?.name ?? ""} へ移動中に ${fmt(HW_HOLD_TIMEOUT_MS / 1000, 0)} s 以上${holdReason}`);
+      } else { holdSince = 0; holdReason = ""; }
       if (maxDiff <= stepDeg) simQ = [...target];
       else simQ = simQ.map((q, i) => q + diff[i] * stepDeg / maxDiff);
-      remaining = Math.max(0, maxDiff - stepDeg) / speedDegS;
+      remaining = Math.max(0, maxDiff - stepDeg) / speed;
     }
     const reached = jacobian ? ik.converged || ik.stalled : remaining === 0;
     // ウェイポイント再生: 到達 → 待機 → 次へ
@@ -620,8 +651,9 @@ namespace DhSim {
     const progress = jacobian
       ? (ik.stalled ? "停滞（到達不能・特異点・可動範囲）" : r ? `ヤコビ追従中 · ${fmt(r.positionErrorMm, 1)} mm${ik.orientation ? ` / ${fmt(r.orientationErrorDeg, 1)}°` : ""}` : "ヤコビ追従中")
       : `移動中 · 残り ${fmt(remaining, 1)} s`;
-    motion.textContent = playIndex >= 0 ? `再生中 ${playIndex + 1}/${waypoints.length}${reached ? " · 待機" : ` · ${jacobian ? progress : `残り ${fmt(remaining, 1)} s`}`}` : (jacobian ? ik.converged : reached) ? "目標到達" : progress;
-    motion.className = (jacobian ? ik.converged : reached) && playIndex < 0 ? "state sim-ok" : jacobian && ik.stalled ? "state sim-bad" : "state sim-warn";
+    motion.textContent = playIndex >= 0 ? `再生中 ${playIndex + 1}/${waypoints.length}${reached ? " · 待機" : ` · ${jacobian ? progress : holdSince ? `実機待ち · ${holdReason}` : `残り ${fmt(remaining, 1)} s`}`}` : (jacobian ? ik.converged : reached) ? "目標到達" : progress;
+    motion.title = holdReason;
+    motion.className = holdSince ? "state sim-bad" : (jacobian ? ik.converged : reached) && playIndex < 0 ? "state sim-ok" : jacobian && ik.stalled ? "state sim-bad" : "state sim-warn";
     const floorCount = hits.filter(Boolean).length;
     const floorBadge = element("sim-floor-state");
     floorBadge.textContent = floorCount ? `床干渉: ${hits.map((h, i) => h ? label(i) : "").filter(Boolean).join(", ")}` : "床干渉: なし";
@@ -681,7 +713,7 @@ namespace DhSim {
   }
   function renderStream(): void {
     const badge = element("sim-stream-state");
-    const usable = follow === "jacobian" && ik.source === "manual";
+    const usable = streamUsable();
     element<HTMLInputElement>("sim-stream").checked = stream.on;
     element<HTMLInputElement>("sim-stream").disabled = !usable && !stream.on;
     if (!stream.on) { badge.textContent = "反映: 停止"; badge.className = "state"; return; }
@@ -690,7 +722,7 @@ namespace DhSim {
     badge.className = state.mode === "Armed" && state.output === "hardware" ? "state sim-live" : "state sim-warn";
   }
   function setStream(on: boolean): void {
-    stream.on = on; stream.busy = false; stream.lastAt = 0;
+    stream.on = on; stream.busy = false; stream.lastAt = 0; stream.hot = false;
     if (on) {
       // 開始時は sim を Lab の目標 q（= 実機に合わせた姿勢）に合わせ、目標も現在の手先にする（いきなり動かない）
       simQ = labQ();
@@ -702,19 +734,28 @@ namespace DhSim {
   /** sim の q が変わっていれば STREAM_PERIOD_MS ごとに Lab へ送る（応答待ちの間は送らない） */
   function pushStream(now: number): void {
     if (!stream.on || stream.busy || now - stream.lastAt < STREAM_PERIOD_MS) return;
-    if (follow !== "jacobian" || (ik.source !== "manual")) { setStream(false); message("ヤコビ行列・手動目標以外に切り替えたため連続反映を停止しました"); return; }
-    if (stream.last.length === simQ.length && simQ.every((q, i) => Math.abs(q - stream.last[i]) < 1e-3)) return;
+    if (!streamUsable()) { setStream(false); message("速度制限つき補間・ヤコビ行列（手動目標）以外に切り替えたため連続反映を停止しました"); return; }
+    // 速度制限つき補間: Lab の目標を上書きしないよう、ウェイポイント再生中（と再生後の最終値の送り切り）だけ送る
+    if (follow === "trajectory") {
+      if (playIndex >= 0) stream.hot = true;
+      else if (!stream.hot) return;
+    }
+    if (stream.last.length === simQ.length && simQ.every((q, i) => Math.abs(q - stream.last[i]) < 1e-3)) { if (playIndex < 0) stream.hot = false; return; }
     const q = simQ.map(v => Math.round(v * 1000) / 1000);
     stream.busy = true; stream.lastAt = now; stream.last = q;
     void api.dhLabStream(q).then(next => apply(next))
-      .catch(error => { setStream(false); message(`連続反映を停止しました: ${error instanceof Error ? error.message : String(error)}`, true); })
+      .catch(error => {
+        setStream(false);
+        const why = `Lab への送信に失敗しました: ${error instanceof Error ? error.message : String(error)}`;
+        if (playIndex >= 0) stopPlayback(why); else message(`連続反映を停止しました。${why}`, true);
+      })
       .finally(() => { stream.busy = false; });
   }
   function bindIk(): void {
     element<HTMLInputElement>("sim-stream").onchange = event => {
       const input = event.target as HTMLInputElement;
       if (!input.checked) { setStream(false); return; }
-      if (follow !== "jacobian" || ik.source !== "manual") { input.checked = false; message("連続反映は追従「ヤコビ行列」・目標「手動」のときだけ使えます", true); return; }
+      if (!streamUsable()) { input.checked = false; message("連続反映は追従「速度制限つき補間」（ウェイポイント再生中）、または「ヤコビ行列」・目標「手動」のときだけ使えます", true); return; }
       if (state.mode === "Armed" && state.output === "hardware"
         && !api.confirm("実機出力が Armed です。シミュレーションの動きが実機のモーターへ送られ、ロボットが動きます。開始しますか？")) { input.checked = false; return; }
       setStream(true);
@@ -837,6 +878,15 @@ namespace DhSim {
     };
     element("sim-wp-play").onclick = () => {
       if (!waypoints.length) return;
+      // Lab が Armed なら、再生を実機（Mock）へ連続反映する。最初の点が遠い場合は低速で移動する
+      if (state.mode === "Armed" && !stream.on) {
+        if (!streamUsable()) { message("Lab が Armed です。再生を出力するには、追従を「速度制限つき補間」にしてください", true); return; }
+        const hardware = state.output === "hardware";
+        const first = waypoints[0].q;
+        const far = Math.max(0, ...state.config.axes.map((_a, i) => Math.abs((first[i] ?? simQ[i]) - labQ()[i])));
+        if (hardware && !api.confirm(`実機出力が Armed です。再生するとウェイポイントの動きが実機のモーターへ送られ、ロボットが動きます。\n最初の点 P1 まで最大 ${fmt(far, 1)}° を最大 ${fmt(Math.min(speedDegS, HW_STREAM_MAX_DEG_S), 0)} deg/s で移動します。開始しますか？`)) return;
+        setStream(true);
+      }
       playIndex = 0; playDwellUntil = 0; renderWaypoints();
     };
     element("sim-wp-stop").onclick = () => { playIndex = -1; playDwellUntil = 0; renderWaypoints(); };
