@@ -551,9 +551,10 @@ export class NodeBus extends EventEmitter {
     const enc = node.settings?.J10_MODE === 1 ? await this.readReg(node, REG.ENC_COUNT, 4) : undefined;
     const boardTemp = decodeValue("i16", pw, 2);
     const raw = decodeValue("u16", sn, 2);
-    const shaft = decodeValue("u16", sn, 4);
+    // SHAFT_ANGLE は符号付き（−18000〜+17999、0.01°）、無効は 0x8000（ノード FW requirements 0.15 FR-POS-05）
+    const shaft = decodeValue("i16", sn, 4);
     const position = decodeValue("i32", pos);
-    const shaftDeg = shaft === 0xffff ? null : shaft / 100;
+    const shaftDeg = shaft === SHAFT_ANGLE_INVALID ? null : shaft / 100;
     const sensorStatus = sn[1];
     const n = this.stepsPerRev(node);
     const posDeg = n ? position * 360 / n : null;
@@ -902,8 +903,8 @@ export class NodeBus extends EventEmitter {
     const st = await this.readQueued(node, REG.STATE, 4);
     if (st[2] & 0x01) throw new RequestError("REJECTED", "動作中は設定できません");
     const sn = await this.readQueued(node, REG.CONFIG_STATUS, 6);
-    const shaft = decodeValue("u16", sn, 4);
-    if (!(sn[1] & 0x01) || shaft === 0xffff) throw new RequestError("REJECTED", "出力軸センサが無効です");
+    const shaft = decodeValue("i16", sn, 4);
+    if (!(sn[1] & 0x01) || shaft === SHAFT_ANGLE_INVALID) throw new RequestError("REJECTED", "出力軸センサが無効です");
     const settings = node.settings ?? await this.refreshSettings(node);
     const joint = this.joint(node.nodeId);
     const next: StoredJoint = {
@@ -989,6 +990,9 @@ export class NodeBus extends EventEmitter {
 function resultOf(code: number): CommandResult {
   return code === 0 ? { ok: true } : { ok: false, error: CMD_RESULT_NAMES[code] ?? "FAILED" };
 }
+
+/** SHAFT_ANGLE の無効値 0x8000 を i16 で読んだ値 */
+const SHAFT_ANGLE_INVALID = -0x8000;
 
 function normalize180(deg: number): number {
   return ((deg + 540) % 360 + 360) % 360 - 180;

@@ -19,7 +19,8 @@ function createNode(nodeId) {
     STEPS_PER_REV: 200, GEAR_RATIO: 20 + nodeId * 5, SENSOR_OFFSET: 0, PA7_MODE: 1, J10_MODE: nodeId === 1 ? 2 : nodeId === 3 ? 1 : 0,
     HOME_SPEED: 800
   };
-  const shaft = 120 + nodeId * 15;
+  // 出力軸角度は原点からの符号付き −180〜+180°（ノード FW requirements 0.15）
+  const shaft = 30 - nodeId * 15;
   const node = {
     nodeId, settings, state: 1, fault: 0, position: 0, speed: 0, mode: "idle", target: 0, runSpeed: 0,
     holdTicks: 0, reached: false, configStatus: 0x01, inputStatus: 0, sensorDrift: nodeId === 4 ? 0.004 : 0,
@@ -41,7 +42,7 @@ function stepsPerRev(node) {
 function posDeg(node) { return node.position * 360 / stepsPerRev(node); }
 
 function shaftDeg(node) {
-  return ((posDeg(node) + node.sensorError + (Math.random() - 0.5) * 0.04) % 360 + 360) % 360;
+  return (((posDeg(node) + node.sensorError + (Math.random() - 0.5) * 0.04 + 180) % 360 + 360) % 360) - 180;
 }
 
 function tick(node, dt) {
@@ -86,7 +87,7 @@ function telemetryFrame(node) {
     position: node.position, speed: node.speed, vmMv: node.state === 0 ? 3200 : 24000 + Math.round(Math.random() * 40),
     boardTempC: Math.round((33 + node.nodeId + Math.random()) * 10) / 10, mcuTempC: Math.round((37 + Math.random()) * 10) / 10,
     configStatus: node.configStatus,
-    sensor: { status: sensorValid ? 0x11 : 0x08, raw: shaft === null ? null : Math.round(shaft * 4096 / 360) % 4096, shaftDeg: shaft === null ? null : Math.round(shaft * 100) / 100 },
+    sensor: { status: sensorValid ? 0x11 : 0x08, raw: shaft === null ? null : ((Math.round(shaft * 4096 / 360) % 4096) + 4096) % 4096, shaftDeg: shaft === null ? null : Math.round(shaft * 100) / 100 },
     inputStatus: node.inputStatus, encCount: node.settings.J10_MODE === 1 ? node.enc : null,
     posDeg: Math.round(p * 1000) / 1000, deviationDeg: deviation === null ? null : Math.round(deviation * 1000) / 1000,
     joint: {
@@ -167,10 +168,10 @@ function startMock({ pipePath = DEFAULT_PIPE, nodeIds = [0, 1, 2, 3, 4, 5], peri
       case "JOINT_CONFIG_GET": return { ok: true, joint: { ...j } };
       case "JOINT_CONFIG_SET": {
         const c = { ...j, ...args[0] };
-        if (c.zeroDeg !== null && (c.zeroDeg < 0 || c.zeroDeg >= 360)) return { ok: false, error: "INVALID_JOINT_CONFIG", message: "zeroDeg は 0 以上 360 未満です" };
+        if (c.zeroDeg !== null && (c.zeroDeg < -180 || c.zeroDeg >= 180)) return { ok: false, error: "INVALID_JOINT_CONFIG", message: "zeroDeg は −180 以上 180 未満です" };
         if (c.limitMinDeg !== null && c.limitMaxDeg !== null && c.limitMinDeg >= c.limitMaxDeg) return { ok: false, error: "INVALID_JOINT_CONFIG", message: "limitMinDeg < limitMaxDeg にしてください" };
-        if (c.zeroDeg !== null && c.limitMinDeg !== null && (c.zeroDeg + c.limitMinDeg <= 0 || c.zeroDeg + c.limitMaxDeg >= 360)) {
-          return { ok: false, error: "INVALID_JOINT_CONFIG", message: "可動範囲が出力軸センサの 0° をまたぎます" };
+        if (c.zeroDeg !== null && c.limitMinDeg !== null && (c.zeroDeg + c.limitMinDeg <= -180 || c.zeroDeg + c.limitMaxDeg >= 180)) {
+          return { ok: false, error: "INVALID_JOINT_CONFIG", message: "可動範囲が出力軸センサの ±180°（原点の反対側）をまたぎます" };
         }
         if (c.currentLimitMa !== null && !(Number.isInteger(c.currentLimitMa) && c.currentLimitMa >= 250 && c.currentLimitMa <= 3000)) {
           return { ok: false, error: "INVALID_JOINT_CONFIG", message: "電流上限は 250〜3000 mA の整数です（空欄は上限なし）" };

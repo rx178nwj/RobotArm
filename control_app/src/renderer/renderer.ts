@@ -232,18 +232,18 @@ function renderJoint(n: NodeView): void {
     }
     el<HTMLInputElement>("j-limitsEnabled").checked = j.limitsEnabled;
   }
-  // 出力軸角度の帯（0〜360°）上に可動範囲と現在角度を描く
+  // 出力軸角度の帯（−180〜+180°、中央が原点）上に可動範囲と現在角度を描く
   const z = numOrNull("j-zeroDeg"), lo = numOrNull("j-limitMinDeg"), hi = numOrNull("j-limitMaxDeg");
   const shaft = n.telemetry?.sensor.shaftDeg ?? null;
-  const pct = (deg: number): string => `${Math.min(100, Math.max(0, deg / 360 * 100)).toFixed(2)}%`;
+  const pct = (deg: number): string => `${Math.min(100, Math.max(0, (deg + 180) / 360 * 100)).toFixed(2)}%`;
   let range = "";
   if (z !== null && lo !== null && hi !== null && hi > lo) {
     const a = z + lo, b = z + hi;
-    const bad = a <= 0 || b >= 360;
-    range = `<div class="range ${bad ? "bad" : ""}" style="left:${pct(a)};width:calc(${pct(b)} - ${pct(a)})" title="${bad ? "センサの 0° をまたいでいます" : ""}"></div>`;
+    const bad = a <= -180 || b >= 180;
+    range = `<div class="range ${bad ? "bad" : ""}" style="left:${pct(a)};width:calc(${pct(b)} - ${pct(a)})" title="${bad ? "センサの ±180° をまたいでいます" : ""}"></div>`;
   }
   el("joint-band").innerHTML = `<div class="track"></div>${range}${z !== null ? `<div class="zero" style="left:${pct(z)}"></div>` : ""}${shaft !== null ? `<div class="mark" style="left:${pct(shaft)}" title="現在 ${shaft}°"></div>` : ""}
-    <div class="labels"><span>0°</span><span>出力軸角度（白=関節0°、黄=現在 ${f(shaft, 1, "°")}）</span><span>360°</span></div>`;
+    <div class="labels"><span>−180°</span><span>出力軸角度（白=関節0°、黄=現在 ${f(shaft, 1, "°")}）</span><span>+180°</span></div>`;
   const ok = usable(n);
   el<HTMLButtonElement>("joint-save").disabled = !ok;
   el<HTMLButtonElement>("joint-zero").disabled = !ok || moving(n) || !bit(n.telemetry?.sensor.status, 0);

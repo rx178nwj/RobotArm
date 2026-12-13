@@ -82,7 +82,8 @@ export function validateJoint(joint: JointConfig): string | undefined {
   const z = joint.zeroDeg;
   const min = joint.limitMinDeg;
   const max = joint.limitMaxDeg;
-  if (z !== null && !(z >= 0 && z < 360)) return "関節 0° の出力軸角度は 0 以上 360 未満です";
+  // 出力軸角度は原点（SENSOR_OFFSET）からの符号付き角度 −180〜+180°（ノード FW requirements 0.15 FR-POS-05）
+  if (z !== null && !(z >= -180 && z < 180)) return "関節 0° の出力軸角度は −180 以上 180 未満です";
   if ((min === null) !== (max === null)) return "可動範囲は最小・最大の両方を設定してください";
   if (min !== null && max !== null && !(min < max)) return "可動範囲は 最小 < 最大 にしてください";
   if (!(joint.marginDeg >= 0) || !(joint.sensorToleranceDeg >= 0)) return "余裕・許容差は 0 以上です";
@@ -90,8 +91,8 @@ export function validateJoint(joint: JointConfig): string | undefined {
   if (c !== null && !(Number.isInteger(c) && c >= CURRENT_MIN_MA && c <= CURRENT_MAX_MA)) {
     return `電流上限は ${CURRENT_MIN_MA}〜${CURRENT_MAX_MA} mA の整数です（空欄は上限なし）`;
   }
-  if (z !== null && min !== null && max !== null && !(z + min > 0 && z + max < 360)) {
-    return `可動範囲（出力軸 ${(z + min).toFixed(1)}°〜${(z + max).toFixed(1)}°）が出力軸センサの 0° をまたぎます。SENSOR_OFFSET を調整して 0° をまたがない位置にしてください`;
+  if (z !== null && min !== null && max !== null && !(z + min > -180 && z + max < 180)) {
+    return `可動範囲（出力軸 ${(z + min).toFixed(1)}°〜${(z + max).toFixed(1)}°）が出力軸センサの ±180°（原点の反対側）をまたぎます。SENSOR_OFFSET で原点を可動範囲の中央付近へ移してください`;
   }
   if (joint.limitsEnabled && (z === null || min === null || max === null)) {
     return "ソフトリミットを有効にするには、関節 0° と可動範囲をすべて設定してください";
@@ -114,6 +115,12 @@ function sanitize(value: Record<string, unknown>): StoredJoint {
   };
   const c = joint.currentLimitMa;
   if (c !== null && !(Number.isInteger(c) && c >= CURRENT_MIN_MA && c <= CURRENT_MAX_MA)) joint.currentLimitMa = null;
+  // 範囲外の Z（旧 FW の 0〜360° や、符号付き値を符号なしで読んだ 360° 超の値）は意味が変わっているので未設定に戻す
+  if (joint.zeroDeg !== null && !(joint.zeroDeg >= -180 && joint.zeroDeg < 180)) {
+    joint.zeroDeg = null;
+    delete joint.recordedSensorOffset;
+    delete joint.recordedSensorDir;
+  }
   if (validateJoint(joint)) joint.limitsEnabled = false; // 壊れた設定ではリミットを有効にしない
   return joint;
 }

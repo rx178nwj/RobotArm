@@ -42,7 +42,7 @@ export class SimNode {
   };
   respond = true;
 
-  constructor(readonly nodeId: number, shaftDeg = 180) {
+  constructor(readonly nodeId: number, shaftDeg = 0) {
     this.position = Math.round(shaftDeg * this.stepsPerRev() / 360);
   }
 
@@ -50,8 +50,9 @@ export class SimNode {
     return this.settings.GEAR_RATIO * this.settings.STEPS_PER_REV * this.settings.MICROSTEP;
   }
 
+  /** 出力軸角度（原点からの符号付き、−180〜+180°。ノード FW requirements 0.15 FR-POS-05） */
   shaftDeg(): number {
-    return (((this.position * 360 / this.stepsPerRev()) + this.sensorErrorDeg) % 360 + 360) % 360;
+    return ((((this.position * 360 / this.stepsPerRev()) + this.sensorErrorDeg + 180) % 360 + 360) % 360) - 180;
   }
 
   tick(dt: number): void {
@@ -91,8 +92,8 @@ export class SimNode {
     put(0x18, "u8", this.configStatus);
     put(0x19, "u8", this.sensorValid ? (0x01 | (this.sensorSynced ? 0x10 : 0)) : 0x08);
     const shaft = this.shaftDeg();
-    put(0x1a, "u16", this.sensorValid ? Math.round(shaft * 4096 / 360) % 4096 : 0xffff);
-    put(0x1c, "u16", this.sensorValid ? Math.round(shaft * 100) % 36000 : 0xffff);
+    put(0x1a, "u16", this.sensorValid ? ((Math.round(shaft * 4096 / 360) % 4096) + 4096) % 4096 : 0xffff);
+    put(0x1c, "i16", this.sensorValid ? Math.min(17999, Math.round(shaft * 100)) : -0x8000);
     put(0x1e, "u8", this.inputStatus);
     for (const reg of SETTING_REGISTERS) put(reg.addr, reg.type, this.settings[reg.name]);
     put(0x5c, "i32", 0);
@@ -162,7 +163,7 @@ export class SimCanTransport extends EventEmitter implements CanTransport {
 
   constructor(nodeIds: number[] = [0, 1, 2], private readonly tickMs = 20) {
     super();
-    nodeIds.forEach((id, i) => this.nodes.set(id, new SimNode(id, 150 + i * 20)));
+    nodeIds.forEach((id, i) => this.nodes.set(id, new SimNode(id, 150 - i * 40))); // 出力軸角度は符号付き −180〜+180°
   }
 
   get isOpen(): boolean { return this.openState; }
