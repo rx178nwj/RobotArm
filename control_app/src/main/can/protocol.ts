@@ -107,12 +107,17 @@ export const SETTING_REGISTERS: SettingRegister[] = [
   { name: "SENSOR_OFFSET", addr: 0x56, type: "u16" },
   { name: "PA7_MODE", addr: 0x58, type: "u8" },
   { name: "J10_MODE", addr: 0x59, type: "u8" },
-  { name: "HOME_SPEED", addr: 0x5a, type: "u16" }
+  { name: "HOME_SPEED", addr: 0x5a, type: "u16" },
+  // VM 低電圧（FAULT VM_UV）の判定。FAST=一発判定、SLOW=継続判定。MS は 10 ms 周期の積算時間
+  { name: "VM_UV_FAST_MV", addr: 0x60, type: "u16" },
+  { name: "VM_UV_SLOW_MV", addr: 0x62, type: "u16" },
+  { name: "VM_UV_SLOW_MS", addr: 0x64, type: "u16" },
+  { name: "VM_UV_FAST_MS", addr: 0x66, type: "u16" }
 ];
 
-/** 設定の読み出し範囲（6 B ずつ）。0x20〜0x3F と 0x54〜0x5B */
+/** 設定の読み出し範囲（6 B ずつ）。0x20〜0x3F、0x54〜0x5B、0x60〜0x67 */
 export const SETTING_READ_BLOCKS: Array<[number, number]> = [
-  [0x20, 6], [0x26, 6], [0x2c, 6], [0x32, 6], [0x38, 6], [0x3e, 2], [0x54, 6], [0x5a, 2]
+  [0x20, 6], [0x26, 6], [0x2c, 6], [0x32, 6], [0x38, 6], [0x3e, 2], [0x54, 6], [0x5a, 2], [0x60, 6], [0x66, 2]
 ];
 
 export function typeSize(type: ValueType): number {

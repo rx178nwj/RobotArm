@@ -240,6 +240,12 @@ test("IPC 0.3：モニタアプリのクライアントで接続・テレメト�
   await waitFor(() => frames.some(f => f.nodeId === 3 && f.joint && typeof f.posDeg === "number"));
   const settings = await client.sendCommand(3, "READ_SETTINGS");
   assert.equal(settings.settings.MICROSTEP, 16);
+  assert.equal(settings.settings.VM_UV_FAST_MV, 6000);
+  assert.equal(settings.settings.VM_UV_SLOW_MS, 1000);
+  assert.equal((await client.sendCommand(3, "WRITE_SETTING", ["VM_UV_FAST_MV", 9000])).ok, false);
+  assert.equal((await client.sendCommand(3, "WRITE_SETTING", ["VM_UV_SLOW_MV", 9000])).ok, true);
+  assert.equal((await client.sendCommand(3, "WRITE_SETTING", ["VM_UV_FAST_MV", 7000])).ok, true);
+  assert.equal((await client.sendCommand(3, "WRITE_SETTING", ["VM_UV_FAST_MS", 200])).ok, true);
   assert.equal((await client.sendCommand(3, "ENABLE")).ok, true);
   assert.equal((await client.sendCommand(3, "MOVETO_DEG", [1])).error, "JOINT_NOT_CONFIGURED");
   assert.equal((await client.sendCommand(3, "JOINT_ZERO_SET")).ok, true);

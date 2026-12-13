@@ -658,7 +658,7 @@ function renderNodeSettings(): void {
         input = `<input type="number" step="1" data-setting-input value="${current ?? ""}" ${def.min !== undefined ? `min="${def.min}"` : ""} ${max !== undefined ? `max="${max}"` : ""} class="narrow-wide"><small>${esc(range)} ${esc(def.unit)}</small>`;
       }
       return `<tr data-setting="${def.name}">
-        <td>${esc(def.label)}<small class="mono">${def.name}</small></td>
+        <td>${esc(def.label)}<small class="mono">${def.name}</small>${def.hint ? `<small>${esc(def.hint)}</small>` : ""}</td>
         <td class="mono">${esc(currentText)}</td>
         <td>${input}</td>
         <td><button class="small" data-setting-write>書込</button></td>

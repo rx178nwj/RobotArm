@@ -35,7 +35,7 @@ const ERRORS: Record<string, string> = {
   CURRENT_LIMIT: "電流上限を超えるため拒否"
 };
 
-interface SettingDef { name: string; label: string; unit: string; min: number; max: number; choices?: number[]; stopOnly?: boolean; confirm?: string }
+interface SettingDef { name: string; label: string; unit: string; min: number; max: number; choices?: number[]; stopOnly?: boolean; confirm?: string; hint?: string }
 const SETTINGS: SettingDef[] = [
   { name: "RUN_CURRENT", label: "運転電流", unit: "mA", min: 250, max: 3000 },
   { name: "HOLD_CURRENT", label: "保持電流", unit: "mA", min: 250, max: 3000 },
@@ -53,7 +53,11 @@ const SETTINGS: SettingDef[] = [
   { name: "SENSOR_OFFSET", label: "センサオフセット", unit: "count", min: 0, max: 4095, confirm: "関節0°が無効になります" },
   { name: "PA7_MODE", label: "PA7モード", unit: "", min: 0, max: 2, choices: [0, 1, 2] },
   { name: "J10_MODE", label: "J10モード", unit: "", min: 0, max: 2, choices: [0, 1, 2], stopOnly: true, confirm: "入力の使い方が変わります" },
-  { name: "HOME_SPEED", label: "原点復帰速度", unit: "step/s", min: 1, max: 65535 }
+  { name: "HOME_SPEED", label: "原点復帰速度", unit: "step/s", min: 1, max: 65535 },
+  { name: "VM_UV_FAST_MV", label: "VM低電圧 一発判定しきい値", unit: "mV", min: 1000, max: 27000, hint: "FAULT(VM_UV)。SLOWしきい値より小さく。下げる側はこちらから書く" },
+  { name: "VM_UV_FAST_MS", label: "VM低電圧 一発判定時間", unit: "ms", min: 10, max: 60000, hint: "10 ms周期の積算。未満がこの時間続くとFAULT" },
+  { name: "VM_UV_SLOW_MV", label: "VM低電圧 継続判定しきい値", unit: "mV", min: 1000, max: 27000, hint: "電源OK下限も兼ねる。FASTしきい値より大きく。上げる側はこちらから書く" },
+  { name: "VM_UV_SLOW_MS", label: "VM低電圧 継続判定時間", unit: "ms", min: 10, max: 60000, hint: "10 ms周期の積算。未満がこの時間続くとFAULT" }
 ];
 const CURRENT_SETTINGS = new Set(["RUN_CURRENT", "HOLD_CURRENT"]);
 const CHOICE_LABEL: Record<string, string[]> = { PA7_MODE: ["AD_IN", "DIR", "Z"], J10_MODE: ["未使用", "エンコーダ", "原点・リミット"] };
@@ -283,7 +287,7 @@ function renderSettings(n: NodeView): void {
       if (d.name === "FLAGS") input = `<div class="flags">${FLAG_BITS.map((b, i) => `<label class="check"><input type="checkbox" data-bit="${i}" ${bit(v, i) ? "checked" : ""}>${b}</label>`).join("")}</div>`;
       else if (d.choices) input = `<select data-in>${d.choices.map(c => `<option value="${c}" ${c === v ? "selected" : ""}>${c}${CHOICE_LABEL[d.name] ? ` ${CHOICE_LABEL[d.name][c]}` : ""}</option>`).join("")}</select>`;
       else input = `<input type="number" data-in class="narrow" min="${d.min}" max="${max}" value="${v ?? ""}"> <small style="display:inline">${d.min}〜${max}${max !== d.max ? "（上限）" : ""}</small>`;
-      return `<tr data-set="${d.name}"><td>${h(d.label)}<small class="mono">${d.name}</small></td><td class="mono">${h(cur)}</td><td>${input}</td><td><button class="small" data-write>書込</button></td></tr>`;
+      return `<tr data-set="${d.name}"><td>${h(d.label)}<small class="mono">${d.name}</small>${d.hint ? `<small>${h(d.hint)}</small>` : ""}</td><td class="mono">${h(cur)}</td><td>${input}</td><td><button class="small" data-write>書込</button></td></tr>`;
     }).join("");
   }
   tbody.querySelectorAll<HTMLElement>("[data-set]").forEach(row => {

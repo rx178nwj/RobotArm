@@ -9,7 +9,8 @@ const SETTING_RANGES = {
   RUN_CURRENT: [250, 3000], HOLD_CURRENT: [250, 3000], MICROSTEP: [1, 32], FLAGS: [0, 0x1f], COMM_TIMEOUT: [0, 65535],
   MAX_SPEED: [1, 100000], ACCEL: [1, 10000000], DECEL: [1, 10000000], START_SPEED: [1, 100000], JOG_SPEED: [1, 100000],
   HOLD_DELAY: [0, 65535], STEPS_PER_REV: [1, 65535], GEAR_RATIO: [1, 1000], SENSOR_OFFSET: [0, 4095],
-  PA7_MODE: [0, 2], J10_MODE: [0, 2], HOME_SPEED: [1, 65535]
+  PA7_MODE: [0, 2], J10_MODE: [0, 2], HOME_SPEED: [1, 65535],
+  VM_UV_FAST_MV: [1000, 27000], VM_UV_SLOW_MV: [1000, 27000], VM_UV_SLOW_MS: [10, 60000], VM_UV_FAST_MS: [10, 60000]
 };
 
 function createNode(nodeId) {
@@ -17,7 +18,8 @@ function createNode(nodeId) {
     RUN_CURRENT: 1000, HOLD_CURRENT: 500, MICROSTEP: 16, FLAGS: 0x02, COMM_TIMEOUT: nodeId === 2 ? 0 : 500,
     MAX_SPEED: 3200, ACCEL: 16000, DECEL: 16000, START_SPEED: 200, JOG_SPEED: 1600, HOLD_DELAY: 500,
     STEPS_PER_REV: 200, GEAR_RATIO: 20 + nodeId * 5, SENSOR_OFFSET: 0, PA7_MODE: 1, J10_MODE: nodeId === 1 ? 2 : nodeId === 3 ? 1 : 0,
-    HOME_SPEED: 800
+    HOME_SPEED: 800,
+    VM_UV_FAST_MV: 6000, VM_UV_SLOW_MV: 8500, VM_UV_SLOW_MS: 1000, VM_UV_FAST_MS: 100
   };
   // 出力軸角度は原点からの符号付き −180〜+180°（ノード FW requirements 0.15）
   const shaft = 30 - nodeId * 15;
@@ -189,6 +191,8 @@ function startMock({ pipePath = DEFAULT_PIPE, nodeIds = [0, 1, 2, 3, 4, 5], peri
         if ((key === "RUN_CURRENT" || key === "HOLD_CURRENT") && j.currentLimitMa !== null && value > j.currentLimitMa) {
           return { ok: false, error: "CURRENT_LIMIT", message: `${key}=${value} mA は電流上限 ${j.currentLimitMa} mA を超えています`, currentLimitMa: j.currentLimitMa };
         }
+        if (key === "VM_UV_FAST_MV" && value >= node.settings.VM_UV_SLOW_MV) return err("INVALID");
+        if (key === "VM_UV_SLOW_MV" && value <= node.settings.VM_UV_FAST_MV) return err("INVALID");
         if (key === "MICROSTEP" && ![1, 2, 4, 8, 16, 32].includes(value)) return err("INVALID");
         if ((key === "MICROSTEP" || key === "J10_MODE") && !stopped) return err("REJECTED");
         const before = node.settings[key];

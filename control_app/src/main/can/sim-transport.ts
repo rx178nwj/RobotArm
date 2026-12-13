@@ -14,7 +14,8 @@ const SETTING_RANGE: Record<string, [number, number]> = {
   RUN_CURRENT: [250, 3000], HOLD_CURRENT: [250, 3000], MICROSTEP: [1, 32], FLAGS: [0, 0x1f], COMM_TIMEOUT: [0, 65535],
   MAX_SPEED: [1, 100000], ACCEL: [1, 10000000], DECEL: [1, 10000000], START_SPEED: [1, 100000], JOG_SPEED: [1, 100000],
   HOLD_DELAY: [0, 65535], STEPS_PER_REV: [1, 65535], GEAR_RATIO: [1, 1000], SENSOR_OFFSET: [0, 4095],
-  PA7_MODE: [0, 2], J10_MODE: [0, 2], HOME_SPEED: [1, 65535]
+  PA7_MODE: [0, 2], J10_MODE: [0, 2], HOME_SPEED: [1, 65535],
+  VM_UV_FAST_MV: [1000, 27000], VM_UV_SLOW_MV: [1000, 27000], VM_UV_SLOW_MS: [10, 60000], VM_UV_FAST_MS: [10, 60000]
 };
 
 export class SimNode {
@@ -38,7 +39,8 @@ export class SimNode {
   settings: Record<string, number> = {
     RUN_CURRENT: 1000, HOLD_CURRENT: 500, MICROSTEP: 16, FLAGS: 0x02, COMM_TIMEOUT: 0, MAX_SPEED: 3200,
     ACCEL: 16000, DECEL: 16000, START_SPEED: 200, JOG_SPEED: 1600, HOLD_DELAY: 500, STEPS_PER_REV: 200,
-    GEAR_RATIO: 20, SENSOR_OFFSET: 0, PA7_MODE: 1, J10_MODE: 0, HOME_SPEED: 800
+    GEAR_RATIO: 20, SENSOR_OFFSET: 0, PA7_MODE: 1, J10_MODE: 0, HOME_SPEED: 800,
+    VM_UV_FAST_MV: 6000, VM_UV_SLOW_MV: 8500, VM_UV_SLOW_MS: 1000, VM_UV_FAST_MS: 100
   };
   respond = true;
 
@@ -111,6 +113,9 @@ export class SimNode {
       if (value < min || value > max) return 2;
       if (setting.name === "MICROSTEP" && ![1, 2, 4, 8, 16, 32].includes(value)) return 2;
       if ((setting.name === "MICROSTEP" || setting.name === "J10_MODE") && !stopped) return 1;
+      // 書いた結果が FAST < SLOW にならないものはノードが INVALID で拒否する
+      if (setting.name === "VM_UV_FAST_MV" && value >= this.settings.VM_UV_SLOW_MV) return 2;
+      if (setting.name === "VM_UV_SLOW_MV" && value <= this.settings.VM_UV_FAST_MV) return 2;
       this.settings[setting.name] = value;
       this.configStatus |= 0x02;
       return 0;
