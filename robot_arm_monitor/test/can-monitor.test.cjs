@@ -118,6 +118,10 @@ test("模擬制御アプリと接続し、テレメトリ集約・設定の自�
   assert.equal((await service.executeCommand({ axisId: 1, command: "WRITE_SETTING", args: ["GEAR_RATIO", 40] })).ok, true);
   await waitFor(() => service.getSnapshot().axes[0].settings.GEAR_RATIO === 40);
   assert.equal((await service.executeCommand({ axisId: 1, command: "WRITE_SETTING", args: ["GEAR_RATIO", 5000] })).error, "INVALID");
+  // VM 低電圧しきい値・判定時間（FAST < SLOW の制約はノードが INVALID で拒否）
+  assert.equal(service.getSnapshot().axes[0].settings.VM_UV_FAST_MV, 6000);
+  assert.equal((await service.executeCommand({ axisId: 1, command: "WRITE_SETTING", args: ["VM_UV_FAST_MV", 9000] })).error, "INVALID");
+  assert.equal((await service.executeCommand({ axisId: 1, command: "WRITE_SETTING", args: ["VM_UV_FAST_MS", 200] })).ok, true);
 
   // FAULT イベントは論理軸名つきで届く
   mock.fault(3, 0x02);

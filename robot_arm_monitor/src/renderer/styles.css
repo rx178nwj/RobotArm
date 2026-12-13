@@ -196,6 +196,8 @@ label.check { display: inline-flex; gap: 6px; align-items: center; font-size: 12
 .dh-param-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; color: #aab7ca; font-size: 12px; }
 .dh-param-actions strong { min-width: 22px; text-align: center; color: #e8edf5; }
 #dh-save-state.dh-dirty { color: #ffc46b; border-color: #ffc46b; }
+#dh-mode.dh-hw-armed { color: #fff; background: #c83f56; border-color: #ff6262; }
+#dh-mode.dh-stop { color: #ffc46b; border-color: #ffc46b; }
 .dh-param-table input[data-numeric] { width: 96px; }
 .dh-param-table input.dh-changed { border-color: #61d8da; }
 .dh-table .dh-warning { color: #ffc46b; }

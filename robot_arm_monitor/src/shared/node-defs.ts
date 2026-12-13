@@ -91,6 +91,8 @@ export interface SettingDef {
   confirm?: boolean;
   /** 変更すると角度換算・位置の単位が変わる（F-RAM-PARAM-02） */
   affectsPosition?: boolean;
+  /** 設定行に添える補足 */
+  hint?: string;
 }
 
 export const SETTING_DEFS: SettingDef[] = [
@@ -119,7 +121,11 @@ export const SETTING_DEFS: SettingDef[] = [
     name: "J10_MODE", label: "J10モード", unit: "", stopOnly: true, confirm: true,
     choices: Object.entries(J10_MODE_NAMES).map(([value, label]) => ({ value: Number(value), label: `${value} ${label}` }))
   },
-  { name: "HOME_SPEED", label: "原点復帰速度", unit: "step/s", min: 1, max: 65535 }
+  { name: "HOME_SPEED", label: "原点復帰速度", unit: "step/s", min: 1, max: 65535 },
+  { name: "VM_UV_FAST_MV", label: "VM低電圧 一発判定しきい値", unit: "mV", min: 1000, max: 27000, hint: "FAULT(VM_UV)。SLOWしきい値より小さく。下げる側はこちらから書く" },
+  { name: "VM_UV_FAST_MS", label: "VM低電圧 一発判定時間", unit: "ms", min: 10, max: 60000, hint: "10 ms周期の積算。未満がこの時間続くとFAULT" },
+  { name: "VM_UV_SLOW_MV", label: "VM低電圧 継続判定しきい値", unit: "mV", min: 1000, max: 27000, hint: "電源OK下限も兼ねる。FASTしきい値より大きく。上げる側はこちらから書く" },
+  { name: "VM_UV_SLOW_MS", label: "VM低電圧 継続判定時間", unit: "ms", min: 10, max: 60000, hint: "10 ms周期の積算。未満がこの時間続くとFAULT" }
 ];
 
 export const SETTING_NAMES = SETTING_DEFS.map(def => def.name);

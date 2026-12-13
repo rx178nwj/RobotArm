@@ -46,6 +46,9 @@ export class MonitorService {
   private dirty = true;
   private timer?: NodeJS.Timeout;
   private logTelemetry = false;
+  /** quiet 指定の executeCommand の実行中（送信フレームを同期的に判別する） */
+  private quietSend = 0;
+  private readonly quietIds = new Set<number>();
 
   constructor(
     private readonly client: ControlAppClient,
@@ -62,6 +65,14 @@ export class MonitorService {
     client.on("controlEvent", event => this.onControlEvent(event));
     client.on("frame", (direction, frame) => {
       if (frame.type === "telemetry" && !this.logTelemetry) return;
+      // quiet 指定の送信（sendCommand 内で同期的に "send" が出る）とその成功応答はログに出さない
+      const id = (frame as { id?: unknown }).id;
+      if (direction === "send" && this.quietSend > 0 && frame.type === "command" && typeof id === "number") {
+        if (this.quietIds.size > 1000) this.quietIds.clear(); // 応答が来なかった id の取り残し対策
+        this.quietIds.add(id);
+        return;
+      }
+      if (direction === "recv" && typeof id === "number" && this.quietIds.delete(id) && (frame as { ok?: unknown }).ok === true) return;
       const kind = frame.type === "telemetry" ? "telemetry"
         : frame.type === "event" ? "event"
           : frame.type === "connection_changed" ? "connection"
@@ -140,7 +151,10 @@ export class MonitorService {
     }));
   }
 
-  async executeCommand(request: CommandRequest): Promise<CommandResult> {
+  /**
+   * @param options.quiet 成功時はイベントログ・IPC ログに残さない（DH Lab からの MOVETO_DEG 連続送信用。失敗は残す）
+   */
+  async executeCommand(request: CommandRequest, options: { quiet?: boolean } = {}): Promise<CommandResult> {
     const mapping = this.settings.get().axisMapping.find(m => m.axisId === request.axisId);
     let nodeId: number | undefined;
     try {
@@ -164,8 +178,12 @@ export class MonitorService {
       return result;
     }
     try {
-      const result = await this.client.sendCommand(nodeId, request.command, request.args);
-      this.callbacks.command?.(request, nodeId, result);
+      if (options.quiet) this.quietSend++;
+      let pending: Promise<CommandResult>;
+      try { pending = this.client.sendCommand(nodeId, request.command, request.args); }
+      finally { if (options.quiet) this.quietSend--; }
+      const result = await pending;
+      if (!options.quiet || !result.ok) this.callbacks.command?.(request, nodeId, result);
       this.afterCommand(nodeId, request, result);
       return result;
     } catch (error) {

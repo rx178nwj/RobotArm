@@ -35,7 +35,7 @@ const ERRORS: Record<string, string> = {
   CURRENT_LIMIT: "電流上限を超えるため拒否"
 };
 
-interface SettingDef { name: string; label: string; unit: string; min: number; max: number; choices?: number[]; stopOnly?: boolean; confirm?: string }
+interface SettingDef { name: string; label: string; unit: string; min: number; max: number; choices?: number[]; stopOnly?: boolean; confirm?: string; hint?: string }
 const SETTINGS: SettingDef[] = [
   { name: "RUN_CURRENT", label: "運転電流", unit: "mA", min: 250, max: 3000 },
   { name: "HOLD_CURRENT", label: "保持電流", unit: "mA", min: 250, max: 3000 },
@@ -53,7 +53,11 @@ const SETTINGS: SettingDef[] = [
   { name: "SENSOR_OFFSET", label: "センサオフセット", unit: "count", min: 0, max: 4095, confirm: "関節0°が無効になります" },
   { name: "PA7_MODE", label: "PA7モード", unit: "", min: 0, max: 2, choices: [0, 1, 2] },
   { name: "J10_MODE", label: "J10モード", unit: "", min: 0, max: 2, choices: [0, 1, 2], stopOnly: true, confirm: "入力の使い方が変わります" },
-  { name: "HOME_SPEED", label: "原点復帰速度", unit: "step/s", min: 1, max: 65535 }
+  { name: "HOME_SPEED", label: "原点復帰速度", unit: "step/s", min: 1, max: 65535 },
+  { name: "VM_UV_FAST_MV", label: "VM低電圧 一発判定しきい値", unit: "mV", min: 1000, max: 27000, hint: "FAULT(VM_UV)。SLOWしきい値より小さく。下げる側はこちらから書く" },
+  { name: "VM_UV_FAST_MS", label: "VM低電圧 一発判定時間", unit: "ms", min: 10, max: 60000, hint: "10 ms周期の積算。未満がこの時間続くとFAULT" },
+  { name: "VM_UV_SLOW_MV", label: "VM低電圧 継続判定しきい値", unit: "mV", min: 1000, max: 27000, hint: "電源OK下限も兼ねる。FASTしきい値より大きく。上げる側はこちらから書く" },
+  { name: "VM_UV_SLOW_MS", label: "VM低電圧 継続判定時間", unit: "ms", min: 10, max: 60000, hint: "10 ms周期の積算。未満がこの時間続くとFAULT" }
 ];
 const CURRENT_SETTINGS = new Set(["RUN_CURRENT", "HOLD_CURRENT"]);
 const CHOICE_LABEL: Record<string, string[]> = { PA7_MODE: ["AD_IN", "DIR", "Z"], J10_MODE: ["未使用", "エンコーダ", "原点・リミット"] };
@@ -232,18 +236,18 @@ function renderJoint(n: NodeView): void {
     }
     el<HTMLInputElement>("j-limitsEnabled").checked = j.limitsEnabled;
   }
-  // 出力軸角度の帯（0〜360°）上に可動範囲と現在角度を描く
+  // 出力軸角度の帯（−180〜+180°、中央が原点）上に可動範囲と現在角度を描く
   const z = numOrNull("j-zeroDeg"), lo = numOrNull("j-limitMinDeg"), hi = numOrNull("j-limitMaxDeg");
   const shaft = n.telemetry?.sensor.shaftDeg ?? null;
-  const pct = (deg: number): string => `${Math.min(100, Math.max(0, deg / 360 * 100)).toFixed(2)}%`;
+  const pct = (deg: number): string => `${Math.min(100, Math.max(0, (deg + 180) / 360 * 100)).toFixed(2)}%`;
   let range = "";
   if (z !== null && lo !== null && hi !== null && hi > lo) {
     const a = z + lo, b = z + hi;
-    const bad = a <= 0 || b >= 360;
-    range = `<div class="range ${bad ? "bad" : ""}" style="left:${pct(a)};width:calc(${pct(b)} - ${pct(a)})" title="${bad ? "センサの 0° をまたいでいます" : ""}"></div>`;
+    const bad = a <= -180 || b >= 180;
+    range = `<div class="range ${bad ? "bad" : ""}" style="left:${pct(a)};width:calc(${pct(b)} - ${pct(a)})" title="${bad ? "センサの ±180° をまたいでいます" : ""}"></div>`;
   }
   el("joint-band").innerHTML = `<div class="track"></div>${range}${z !== null ? `<div class="zero" style="left:${pct(z)}"></div>` : ""}${shaft !== null ? `<div class="mark" style="left:${pct(shaft)}" title="現在 ${shaft}°"></div>` : ""}
-    <div class="labels"><span>0°</span><span>出力軸角度（白=関節0°、黄=現在 ${f(shaft, 1, "°")}）</span><span>360°</span></div>`;
+    <div class="labels"><span>−180°</span><span>出力軸角度（白=関節0°、黄=現在 ${f(shaft, 1, "°")}）</span><span>+180°</span></div>`;
   const ok = usable(n);
   el<HTMLButtonElement>("joint-save").disabled = !ok;
   el<HTMLButtonElement>("joint-zero").disabled = !ok || moving(n) || !bit(n.telemetry?.sensor.status, 0);
@@ -283,7 +287,7 @@ function renderSettings(n: NodeView): void {
       if (d.name === "FLAGS") input = `<div class="flags">${FLAG_BITS.map((b, i) => `<label class="check"><input type="checkbox" data-bit="${i}" ${bit(v, i) ? "checked" : ""}>${b}</label>`).join("")}</div>`;
       else if (d.choices) input = `<select data-in>${d.choices.map(c => `<option value="${c}" ${c === v ? "selected" : ""}>${c}${CHOICE_LABEL[d.name] ? ` ${CHOICE_LABEL[d.name][c]}` : ""}</option>`).join("")}</select>`;
       else input = `<input type="number" data-in class="narrow" min="${d.min}" max="${max}" value="${v ?? ""}"> <small style="display:inline">${d.min}〜${max}${max !== d.max ? "（上限）" : ""}</small>`;
-      return `<tr data-set="${d.name}"><td>${h(d.label)}<small class="mono">${d.name}</small></td><td class="mono">${h(cur)}</td><td>${input}</td><td><button class="small" data-write>書込</button></td></tr>`;
+      return `<tr data-set="${d.name}"><td>${h(d.label)}<small class="mono">${d.name}</small>${d.hint ? `<small>${h(d.hint)}</small>` : ""}</td><td class="mono">${h(cur)}</td><td>${input}</td><td><button class="small" data-write>書込</button></td></tr>`;
     }).join("");
   }
   tbody.querySelectorAll<HTMLElement>("[data-set]").forEach(row => {

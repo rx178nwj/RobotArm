@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const folder = mkdtempSync(path.join(tmpdir(), 'dh-sim-ui-'));
 app.setPath('userData', folder);
 const shot = process.env.SIM_SCREENSHOT;
-app.on('browser-window-created', (_event, window) => { if (!shot) window.hide(); });
+app.on('browser-window-created', (_event, window) => { window.webContents.setBackgroundThrottling(false); if (!shot) window.hide(); });
 require('../dist/main/main.js');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 

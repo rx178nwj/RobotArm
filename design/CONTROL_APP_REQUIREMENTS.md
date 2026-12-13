@@ -11,8 +11,13 @@ RobotArm2 の**制御アプリ**（USB-CAN アダプタを専有して CAN バ�
 | 関連（外部） | [robot_arm_monitor/REQUIREMENTS.md](../robot_arm_monitor/REQUIREMENTS.md) §4.4 F-RAM-CTRL（本書が実装する中継方式の消費側要件） |
 | 関連（外部） | [robot_arm_monitor/docs/design_spec.md](../robot_arm_monitor/docs/design_spec.md) §3.5（`ControlAppClient`） |
 | 関連（外部） | StepperMotorDriver-Node（[GitHub](https://github.com/rx178nwj/StepperMotorDriver-Node)）`firmware/docs/can_interface.md`（CAN プロトコル）、`firmware/docs/usb_interface.md` 8.3〜8.6 章（レジスタマップ・STATE・FAULT・COMMAND の定義元）。**制御アプリが CAN で発行する操作の唯一の正** |
-| 版 | 0.4（関節角度とソフトリミットを追加、2026-10-23） |
+| 版 | 0.4.1（出力軸角度の符号付き化に追従、2026-12-13） |
 | 作成日 | 2026-07-26 |
+
+**0.4.1 での変更（2026-12-13）**：ノードのファームウェア requirements 0.15（2026-12-12）で SHAFT_ANGLE（0x1C）が符号付き i16
+（−18000〜+17999、0.01°、無効は 0x8000）になり、SYNC_POSITION の結果も符号付き（原点から ±半回転）になったのに合わせた。
+制御アプリは SHAFT_ANGLE を i16 で読み、`Z` を −180°以上 180°未満、可動範囲の折り返し点を原点の反対側（±180°）とする（§4.7.1・§4.7.2）。
+符号なしで読んでいた間に保存された範囲外の `Z` は、起動時に未設定へ戻す。
 
 **0.4 での変更（2026-10-23）**：関節の 0° を**出力軸センサ（AS5600）の角度**で決め、ソフトリミットを制御アプリで行うことにした（§4.7）。
 `MOVE_DEG`/`MOVETO_DEG` の角度を出力軸角度から**関節角度**に変更し、関節設定のコマンド（`JOINT_ZERO_SET` ほか）、
@@ -336,9 +341,10 @@ IPCリクエストは **CAN ノード ID（`nodeId`、0〜7）** で対象を指
 #### 4.7.1 方針
 
 - **関節の 0° は出力軸センサ（AS5600）の角度で決める**。関節が基準姿勢（DH パラメータの 0°）にあるときの出力軸角度 `Z`
-  （0°以上 360°未満）を関節ごとに保存し、関節角度を `θ = 出力軸角度 − Z` とする。
-- ノードは「出力軸の可動範囲が出力軸センサの角度 0 をまたがない」前提で POSITION を 0〜N−1 に合わせる（ノード側 FR-POS-07）。
-  関節の可動範囲 `[Z + limitMinDeg, Z + limitMaxDeg]` がこの範囲（0°〜360°）に収まるよう、SENSOR_OFFSET を先に調整しておく。
+  （原点 SENSOR_OFFSET からの符号付き角度、−180°以上 180°未満）を関節ごとに保存し、関節角度を `θ = 出力軸角度 − Z` とする。
+- ノードは SYNC_POSITION で POSITION を原点からの符号付き位置（概ね −N/2〜N/2−1）に合わせ、角度の折り返しは原点の反対側（±180°）になる
+  （ノード側 FR-POS-05・07）。関節の可動範囲 `[Z + limitMinDeg, Z + limitMaxDeg]` が −180°〜+180° に収まらない場合だけ、
+  SENSOR_OFFSET で原点を可動範囲の中央付近へ移す。
   これにより関節角度は 360° の折り返しなしに計算できる。
 - **ソフトリミット（関節ごとの可動範囲）は制御アプリが行う**。範囲外への移動指令は**拒否**する（`SOFT_LIMIT`）。
   旧ファームウェアは範囲内へ丸めて実行（クランプ）していたが、指令と違う位置へ黙って動くことを避けるため拒否に変えた。
@@ -356,7 +362,7 @@ IPCリクエストは **CAN ノード ID（`nodeId`、0〜7）** で対象を指
 | `currentLimitMa` | 運転電流・保持電流（RUN_CURRENT・HOLD_CURRENT）の上限。モーター定格を超える書き込みを防ぐアプリ側の保護。`null` は上限なし（ノードの 250〜3000 mA のみ） | なし |
 
 - 保存先は制御アプリの設定ファイル（ユーザーデータフォルダ、ノード ID をキー）。ノードには保存しない（該当レジスタがない）。
-- 検証：`0 ≦ Z < 360`、`limitMinDeg < limitMaxDeg`、かつ `0 < Z + limitMinDeg` と `Z + limitMaxDeg < 360`（範囲がセンサの 0° をまたがない）。
+- 検証：`−180 ≦ Z < 180`、`limitMinDeg < limitMaxDeg`、かつ `−180 < Z + limitMinDeg` と `Z + limitMaxDeg < 180`（範囲がセンサの ±180° をまたがない）。
   満たさない場合は `INVALID_JOINT_CONFIG` とし、SENSOR_OFFSET の調整が必要である旨を `message` に入れる。
   `limitsEnabled=true` にするには `Z`・`limitMinDeg`・`limitMaxDeg` がすべて設定済みであること。
   `currentLimitMa` は `null` または 250〜3000 の整数。

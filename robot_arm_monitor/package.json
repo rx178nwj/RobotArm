@@ -16,7 +16,8 @@
     "test:ui": "npm run build && set ELECTRON_RUN_AS_NODE=&& electron test/can-monitor-ui.cjs",
     "test:dh-lab": "npm run build && node --test test/dh-lab.test.cjs",
     "test:dh-lab-ui": "npm run build && set ELECTRON_RUN_AS_NODE=&& electron test/dh-lab-ui.cjs",
-    "test:dh-sim-ui": "npm run build && set ELECTRON_RUN_AS_NODE=&& electron test/dh-sim-ui.cjs"
+    "test:dh-sim-ui": "npm run build && set ELECTRON_RUN_AS_NODE=&& electron test/dh-sim-ui.cjs",
+    "test:dh-hw-ui": "npm run build && set ELECTRON_RUN_AS_NODE=&& electron test/dh-hw-ui.cjs"
   },
   "dependencies": {
     "electron-store": "8.2.0",

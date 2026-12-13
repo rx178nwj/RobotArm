@@ -31,6 +31,10 @@ contextBridge.exposeInMainWorld("robotArmApi", {
   dhLabSend: () => ipcRenderer.invoke("dh-lab:send"),
   dhLabEstop: () => ipcRenderer.invoke("dh-lab:estop"),
   dhLabClearStop: () => ipcRenderer.invoke("dh-lab:clear-stop"),
+  /** 出力先の切替（"mock" / "hardware"） */
+  dhLabOutput: (target: string) => ipcRenderer.invoke("dh-lab:output", target),
+  /** 関節角 q を一括で Lab の目標にする（Armed を解除しない。3D シミュレーションからの連続反映） */
+  dhLabStream: (q: number[]) => ipcRenderer.invoke("dh-lab:stream", q),
   dhLabActual: () => ipcRenderer.invoke("dh-lab:actual"),
   dhLabAdoptActual: () => ipcRenderer.invoke("dh-lab:adopt-actual"),
   /** 他ウィンドウでの DH Lab 変更通知（メイン画面 ↔ 3D シミュレーション画面の連動） */

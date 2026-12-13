@@ -14,7 +14,8 @@ const SETTING_RANGE: Record<string, [number, number]> = {
   RUN_CURRENT: [250, 3000], HOLD_CURRENT: [250, 3000], MICROSTEP: [1, 32], FLAGS: [0, 0x1f], COMM_TIMEOUT: [0, 65535],
   MAX_SPEED: [1, 100000], ACCEL: [1, 10000000], DECEL: [1, 10000000], START_SPEED: [1, 100000], JOG_SPEED: [1, 100000],
   HOLD_DELAY: [0, 65535], STEPS_PER_REV: [1, 65535], GEAR_RATIO: [1, 1000], SENSOR_OFFSET: [0, 4095],
-  PA7_MODE: [0, 2], J10_MODE: [0, 2], HOME_SPEED: [1, 65535]
+  PA7_MODE: [0, 2], J10_MODE: [0, 2], HOME_SPEED: [1, 65535],
+  VM_UV_FAST_MV: [1000, 27000], VM_UV_SLOW_MV: [1000, 27000], VM_UV_SLOW_MS: [10, 60000], VM_UV_FAST_MS: [10, 60000]
 };
 
 export class SimNode {
@@ -38,11 +39,12 @@ export class SimNode {
   settings: Record<string, number> = {
     RUN_CURRENT: 1000, HOLD_CURRENT: 500, MICROSTEP: 16, FLAGS: 0x02, COMM_TIMEOUT: 0, MAX_SPEED: 3200,
     ACCEL: 16000, DECEL: 16000, START_SPEED: 200, JOG_SPEED: 1600, HOLD_DELAY: 500, STEPS_PER_REV: 200,
-    GEAR_RATIO: 20, SENSOR_OFFSET: 0, PA7_MODE: 1, J10_MODE: 0, HOME_SPEED: 800
+    GEAR_RATIO: 20, SENSOR_OFFSET: 0, PA7_MODE: 1, J10_MODE: 0, HOME_SPEED: 800,
+    VM_UV_FAST_MV: 6000, VM_UV_SLOW_MV: 8500, VM_UV_SLOW_MS: 1000, VM_UV_FAST_MS: 100
   };
   respond = true;
 
-  constructor(readonly nodeId: number, shaftDeg = 180) {
+  constructor(readonly nodeId: number, shaftDeg = 0) {
     this.position = Math.round(shaftDeg * this.stepsPerRev() / 360);
   }
 
@@ -50,8 +52,9 @@ export class SimNode {
     return this.settings.GEAR_RATIO * this.settings.STEPS_PER_REV * this.settings.MICROSTEP;
   }
 
+  /** 出力軸角度（原点からの符号付き、−180〜+180°。ノード FW requirements 0.15 FR-POS-05） */
   shaftDeg(): number {
-    return (((this.position * 360 / this.stepsPerRev()) + this.sensorErrorDeg) % 360 + 360) % 360;
+    return ((((this.position * 360 / this.stepsPerRev()) + this.sensorErrorDeg + 180) % 360 + 360) % 360) - 180;
   }
 
   tick(dt: number): void {
@@ -91,8 +94,8 @@ export class SimNode {
     put(0x18, "u8", this.configStatus);
     put(0x19, "u8", this.sensorValid ? (0x01 | (this.sensorSynced ? 0x10 : 0)) : 0x08);
     const shaft = this.shaftDeg();
-    put(0x1a, "u16", this.sensorValid ? Math.round(shaft * 4096 / 360) % 4096 : 0xffff);
-    put(0x1c, "u16", this.sensorValid ? Math.round(shaft * 100) % 36000 : 0xffff);
+    put(0x1a, "u16", this.sensorValid ? ((Math.round(shaft * 4096 / 360) % 4096) + 4096) % 4096 : 0xffff);
+    put(0x1c, "i16", this.sensorValid ? Math.min(17999, Math.round(shaft * 100)) : -0x8000);
     put(0x1e, "u8", this.inputStatus);
     for (const reg of SETTING_REGISTERS) put(reg.addr, reg.type, this.settings[reg.name]);
     put(0x5c, "i32", 0);
@@ -110,6 +113,9 @@ export class SimNode {
       if (value < min || value > max) return 2;
       if (setting.name === "MICROSTEP" && ![1, 2, 4, 8, 16, 32].includes(value)) return 2;
       if ((setting.name === "MICROSTEP" || setting.name === "J10_MODE") && !stopped) return 1;
+      // 書いた結果が FAST < SLOW にならないものはノードが INVALID で拒否する
+      if (setting.name === "VM_UV_FAST_MV" && value >= this.settings.VM_UV_SLOW_MV) return 2;
+      if (setting.name === "VM_UV_SLOW_MV" && value <= this.settings.VM_UV_FAST_MV) return 2;
       this.settings[setting.name] = value;
       this.configStatus |= 0x02;
       return 0;
@@ -162,7 +168,7 @@ export class SimCanTransport extends EventEmitter implements CanTransport {
 
   constructor(nodeIds: number[] = [0, 1, 2], private readonly tickMs = 20) {
     super();
-    nodeIds.forEach((id, i) => this.nodes.set(id, new SimNode(id, 150 + i * 20)));
+    nodeIds.forEach((id, i) => this.nodes.set(id, new SimNode(id, 150 - i * 40))); // 出力軸角度は符号付き −180〜+180°
   }
 
   get isOpen(): boolean { return this.openState; }

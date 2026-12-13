@@ -5,6 +5,10 @@ import type { ActualAxisInput, EditSource } from "../shared/dh-lab";
 import { NamedPipeControlAppClient } from "./adapters/control-app-client";
 import { EventLogger, TelemetryCsvLogger } from "./csv-logger";
 import { DhLabService } from "./dh-lab-service";
+import type { HardwareAxisStatus, HardwareLink, LabState, OutputTarget } from "./dh-lab-service";
+
+/** 実機出力: ステップ位置の関節角度とセンサの関節角度の許容差 [deg]（超えたら送信不可） */
+const HARDWARE_STEP_SENSOR_TOLERANCE_DEG = 5;
 import { MonitorService } from "./monitor-service";
 import { SettingsStore } from "./settings-store";
 
@@ -21,6 +25,17 @@ const send = (channel: string, payload: unknown): void => {
   if (window && !window.isDestroyed()) window.webContents.send(channel, payload);
 };
 
+/** 角度を (−180, 180] に直す（回転としては同じ姿勢） */
+const wrap180 = (deg: number): number => {
+  const v = ((deg + 180) % 360 + 360) % 360 - 180;
+  return v === -180 ? 180 : v;
+};
+/**
+ * 関節角度が ±180° を超えたときの説明。出力軸角度は原点（SENSOR_OFFSET）からの符号付き −180〜+180°
+ * （ノード FW requirements 0.15）なので、関節0° Z が原点の反対側（±180°）の近くにあり、関節がそこをまたいでいる
+ */
+const wrapNote = (raw: number): string => `センサ±180°またぎ（${raw.toFixed(1)}° → ${wrap180(raw).toFixed(1)}° として表示）`;
+
 /**
  * DH Lab の軸 i ↔ モニタの軸マッピング i 番目。3D 姿勢・座標系・シミュレーションの実機関節角は、
  * 制御アプリで 0 位置設定済みの関節角度（センサ）joint.sensorJointDeg をそのまま q として使う。
@@ -31,11 +46,76 @@ function actualInputs(): ActualAxisInput[] {
     const label = `${axis.label}${axis.nodeId === undefined ? "" : ` (Node ${axis.nodeId})`}`;
     if (axis.link === "unassigned") return { label, qDeg: null, note: "未割当" };
     if (!t || axis.link !== "connected") return { label, qDeg: null, note: "未接続" };
-    const q = t.joint?.sensorJointDeg ?? null;
-    const note = q !== null ? (axis.stale ? "受信途絶" : "")
+    const raw = t.joint?.sensorJointDeg ?? null;
+    // 姿勢の表示・取り込みでは回転として同じ (−180, 180] に直す（実機出力の判定は hardwareLink.status で別に行う）
+    const q = raw === null ? null : wrap180(raw);
+    const note = raw !== null ? [axis.stale ? "受信途絶" : "", Math.abs(raw) > 180 ? wrapNote(raw) : ""].filter(Boolean).join(" · ")
       : !t.joint?.zeroSet ? "0位置未設定" : "センサ無効";
     return { label, qDeg: q, note };
   });
+}
+
+/**
+ * DH Lab の実機出力経路。DH 軸 i ↔ 軸マッピング i 番目のノード。q は MOVETO_DEG（関節 0° 基準）にそのまま渡す。
+ * 送信可能: 制御アプリ接続・ノード接続中で受信途絶なし・ENABLED・FAULT でない・関節 0° 設定済み・位置確定・センサ有効・可動範囲外でない。
+ */
+const hardwareLink: HardwareLink = {
+  connected: () => monitor.getSnapshot().connection.pipe,
+  status: (count: number): HardwareAxisStatus[] => {
+    const axes = monitor.getSnapshot().axes;
+    return Array.from({ length: count }, (_, i): HardwareAxisStatus => {
+      const axis = axes[i];
+      if (!axis) return { label: "未割当", ready: false, reason: "軸マッピングにありません", qDeg: null };
+      const label = `${axis.label}${axis.nodeId === undefined ? "" : ` (Node ${axis.nodeId})`}`;
+      const t = axis.telemetry;
+      const q = t?.joint?.sensorJointDeg ?? null;
+      const fail = (reason: string): HardwareAxisStatus => ({ label, ready: false, reason, qDeg: q });
+      if (axis.link === "unassigned") return fail("ノード未割当");
+      if (axis.link !== "connected" || !t) return fail("ノード未接続");
+      if (axis.stale) return fail("テレメトリ受信途絶");
+      if (t.state === 3) return fail("FAULT");
+      if (t.state !== 2) return fail("脱力中（ENABLE してください）");
+      if (!t.joint?.zeroSet) return fail("関節0°未設定");
+      if (!t.joint.positionConfirmed) return fail("位置未確定（センサから位置を合わせてください）");
+      if (q === null) return fail("センサ無効");
+      // MOVETO_DEG はステップ位置（原点から ±半回転）基準の絶対角度。関節角度が ±180° を超えるのは関節0°(Z) が
+      // 原点の反対側（センサ ±180°）の近くにあり可動範囲がそこをまたいでいるため。この状態で送ると逆回りに約 1 回転しうる
+      if (Math.abs(q) > 180 || (t.joint.jointDeg !== null && Math.abs(t.joint.jointDeg) > 180)) {
+        return fail(`関節角度 ${q.toFixed(1)}°（${wrap180(q).toFixed(1)}° 相当）が出力軸センサの ±180°（原点の反対側）をまたいでいます。制御アプリで SENSOR_OFFSET を調整して原点を可動範囲の中央付近へ移し、SYNC_POSITION・関節0°設定をやり直してください（関節0° Z=${t.joint.zeroDeg ?? "—"}°）`);
+      }
+      // 指令はステップ位置基準、監視はセンサ基準。両者がずれていると目標と違う位置へ動く
+      if (t.joint.jointDeg !== null && Math.abs(t.joint.jointDeg - q) > HARDWARE_STEP_SENSOR_TOLERANCE_DEG) {
+        return fail(`ステップ位置の関節角度 ${t.joint.jointDeg.toFixed(1)}° とセンサの ${q.toFixed(1)}° がずれています（停止中に SYNC_POSITION で合わせてください）`);
+      }
+      if (t.joint.limitsEnabled && t.joint.limitMinDeg !== null && t.joint.limitMaxDeg !== null && (q < t.joint.limitMinDeg || q > t.joint.limitMaxDeg)) return fail("可動範囲外");
+      return { label, ready: true, qDeg: q };
+    });
+  },
+  moveTo: async (index, qDeg) => {
+    const axis = monitor.getSnapshot().axes[index];
+    if (!axis) return { ok: false, error: "NOT_CONNECTED", message: "軸マッピングにありません" };
+    return monitor.executeCommand({ axisId: axis.axisId, command: "MOVETO_DEG", args: [qDeg] }, { quiet: true });
+  },
+  stop: async indices => {
+    const axes = monitor.getSnapshot().axes;
+    await Promise.all(indices.map(i => axes[i] ? monitor.executeCommand({ axisId: axes[i].axisId, command: "STOP" }).catch(() => undefined) : undefined));
+  },
+  estop: async () => {
+    try {
+      const result = await monitor.estop();
+      eventLogger.logEstop(result);
+    } catch (error) {
+      eventLogger.logEstop(error instanceof Error ? error : new Error(String(error)));
+      throw error;
+    }
+  }
+};
+
+/** DH Lab の状態を全ウィンドウへ配信（except を除く） */
+function broadcastLab(state: LabState, except?: Electron.WebContents): void {
+  for (const target of BrowserWindow.getAllWindows()) {
+    if (!target.isDestroyed() && target.webContents !== except) target.webContents.send("dh-lab:changed", state);
+  }
 }
 
 function registerIpc(): void {
@@ -46,11 +126,7 @@ function registerIpc(): void {
   const handleLab = (channel: string, fn: (...args: any[]) => unknown): void => {
     ipcMain.handle(channel, async (event, ...args) => {
       const result = await fn(event, ...args);
-      if (result) {
-        for (const target of BrowserWindow.getAllWindows()) {
-          if (!target.isDestroyed() && target.webContents !== event.sender) target.webContents.send("dh-lab:changed", result);
-        }
-      }
+      if (result) broadcastLab(result as LabState, event.sender);
       return result;
     });
   };
@@ -67,6 +143,8 @@ function registerIpc(): void {
   handleLab("dh-lab:send", () => dhLab.send());
   handleLab("dh-lab:estop", () => dhLab.emergencyStop());
   handleLab("dh-lab:clear-stop", () => dhLab.clearStop());
+  handleLab("dh-lab:output", (_event, target: OutputTarget) => dhLab.setOutput(target));
+  handleLab("dh-lab:stream", (_event, q: unknown) => dhLab.stream(q));
   ipcMain.handle("dh-lab:actual", () => dhLab.actual(actualInputs()));
   handleLab("dh-lab:adopt-actual", () => dhLab.adoptActual(actualInputs()));
   ipcMain.handle("sim:open", () => { openSimWindow(); });
@@ -151,8 +229,9 @@ function openSimWindow(): void {
 }
 
 app.whenReady().then(async () => {
-  dhLab = new DhLabService(app.getPath("userData"));
+  dhLab = new DhLabService(app.getPath("userData"), hardwareLink);
   await dhLab.init();
+  dhLab.onChange = state => broadcastLab(state);
   settingsStore = new SettingsStore();
   eventLogger = new EventLogger(path.join(app.getPath("userData"), "logs"));
   console.log(`[event-log] ${eventLogger.getFilePath()}`);

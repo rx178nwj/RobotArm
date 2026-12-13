@@ -276,7 +276,7 @@ robot_arm_monitor ◄─ローカルIPC─► 制御アプリ ─USB─ SH-C30L 
   `marginDeg`、`sensorToleranceDeg`、電流上限 `currentLimitMa`）を `JOINT_CONFIG_GET` で表示し、`JOINT_CONFIG_SET` で変更する
   （保存先は制御アプリ、[CONTROL_APP_REQUIREMENTS.md §4.7.2](../design/CONTROL_APP_REQUIREMENTS.md)）。
 - 「現在の姿勢を関節 0° にする」ボタンで `JOINT_ZERO_SET` を発行する。関節 0° を置き換える操作のため確認ダイアログを表示する（F-RAM-VERIFY からも同じ操作ができる）。
-- 検証エラー（`INVALID_JOINT_CONFIG`。可動範囲が出力軸センサの 0° をまたぐ等）は、制御アプリが返す `message` をそのまま表示し、
+- 検証エラー（`INVALID_JOINT_CONFIG`。可動範囲が出力軸センサの ±180°（原点の反対側）をまたぐ等）は、制御アプリが返す `message` をそのまま表示し、
   SENSOR_OFFSET の調整が必要であることを示す。
 - `JOINT_ZERO_INVALIDATED` イベントを受けたら、その軸の関節 0° を「未設定」と表示し、再設定を促す。
 

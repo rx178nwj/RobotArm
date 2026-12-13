@@ -25,14 +25,16 @@ function setup(nodeIds = [0, 3]) {
 }
 
 test("関節設定の検証（§4.7.2）", () => {
-  const base = { zeroDeg: 120, limitMinDeg: -90, limitMaxDeg: 90, limitsEnabled: true, marginDeg: 1, sensorToleranceDeg: 2, currentLimitMa: null };
+  const base = { zeroDeg: 0, limitMinDeg: -90, limitMaxDeg: 90, limitsEnabled: true, marginDeg: 1, sensorToleranceDeg: 2, currentLimitMa: null };
   assert.equal(validateJoint(base), undefined);
   assert.equal(validateJoint({ ...base, currentLimitMa: 1500 }), undefined);
   assert.match(validateJoint({ ...base, currentLimitMa: 200 }), /電流上限/);
   assert.match(validateJoint({ ...base, currentLimitMa: 1500.5 }), /電流上限/);
-  assert.match(validateJoint({ ...base, zeroDeg: 360 }), /360/);
+  assert.match(validateJoint({ ...base, zeroDeg: 180 }), /−180 以上 180 未満/);
+  assert.match(validateJoint({ ...base, zeroDeg: 610.1, limitsEnabled: false }), /−180 以上 180 未満/);
+  assert.equal(validateJoint({ ...base, zeroDeg: -45.26, limitMinDeg: -120, limitMaxDeg: 120 }), undefined);
   assert.match(validateJoint({ ...base, limitMaxDeg: -90 }), /最小 < 最大/);
-  assert.match(validateJoint({ ...base, zeroDeg: 30 }), /0° をまたぎ/);
+  assert.match(validateJoint({ ...base, zeroDeg: 120 }), /±180°.*をまたぎ/);
   assert.match(validateJoint({ ...base, zeroDeg: null }), /有効にするには/);
 });
 
@@ -89,9 +91,9 @@ test("関節0°・ソフトリミット・ジョグ停止・センサ監視（§
   assert.equal((await bus.execute(0, "JOINT_ZERO_SET", [], "ui")).ok, true);
   const z = bus.getNodeViews()[0].joint.zeroDeg;
   assert.ok(Math.abs(z - 150) < 0.02);
-  const bad = await bus.execute(0, "JOINT_CONFIG_SET", [{ limitMinDeg: -170, limitMaxDeg: 10, limitsEnabled: true }], "ui");
+  const bad = await bus.execute(0, "JOINT_CONFIG_SET", [{ limitMinDeg: -20, limitMaxDeg: 40, limitsEnabled: true }], "ui");
   assert.equal(bad.error, "INVALID_JOINT_CONFIG");
-  assert.match(bad.message, /0° をまたぎ/);
+  assert.match(bad.message, /±180°.*をまたぎ/);
   assert.equal((await bus.execute(0, "JOINT_CONFIG_SET", [{ limitMinDeg: -20, limitMaxDeg: 20, limitsEnabled: true, marginDeg: 2 }], "ui")).ok, true);
   await waitFor(() => telemetry.get(0).joint.limitsEnabled && telemetry.get(0).joint.jointDeg !== null);
   assert.ok(Math.abs(telemetry.get(0).joint.jointDeg) < 0.05);
@@ -142,6 +144,39 @@ test("関節0°・ソフトリミット・ジョグ停止・センサ監視（§
   await waitFor(() => events.some(e => e.event === "JOINT_ZERO_INVALIDATED"));
   assert.equal(bus.getNodeViews()[0].joint.zeroDeg, null);
   assert.equal(bus.getNodeViews()[0].joint.limitsEnabled, false);
+});
+
+test("負の出力軸角度（SHAFT_ANGLE は符号付き i16、FW 0.15）：関節0°・SYNC 後にステップ位置とセンサが一致", async t => {
+  const { sim, bus, telemetry } = setup([0]);
+  t.after(() => bus.stop());
+  await waitFor(() => telemetry.has(0));
+  const node = sim.nodes.get(0);
+  node.position = Math.round(-111.45 * node.stepsPerRev() / 360);
+  await waitFor(() => Math.abs(telemetry.get(0).sensor.shaftDeg + 111.45) < 0.02);
+  assert.equal((await bus.execute(0, "JOINT_ZERO_SET", [], "ui")).ok, true);
+  const z = bus.getNodeViews()[0].joint.zeroDeg;
+  assert.ok(Math.abs(z + 111.45) < 0.02, `zeroDeg=${z}`);
+  assert.equal((await bus.execute(0, "SYNC_POSITION", [], "ui")).ok, true);
+  await waitFor(() => telemetry.get(0).joint.jointDeg !== null);
+  const j = telemetry.get(0).joint;
+  assert.ok(Math.abs(j.jointDeg) < 0.05 && Math.abs(j.sensorJointDeg) < 0.05, JSON.stringify(j));
+  // センサ無効（0x8000）は null
+  node.sensorValid = false;
+  await waitFor(() => telemetry.get(0).sensor.shaftDeg === null);
+});
+
+test("joints.json の範囲外の関節0°（旧 FW の値・符号なしで読んだ値）は未設定に戻す", () => {
+  const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "joints-")), "joints.json");
+  fs.writeFileSync(file, JSON.stringify({
+    4: { zeroDeg: 610.1, limitMinDeg: -90, limitMaxDeg: 90, limitsEnabled: true, recordedSensorOffset: 0, recordedSensorDir: 0 },
+    1: { zeroDeg: -45.26, limitMinDeg: null, limitMaxDeg: null, limitsEnabled: false }
+  }));
+  const store = new JointStore(file);
+  assert.equal(store.get(4).zeroDeg, null);
+  assert.equal(store.get(4).limitsEnabled, false);
+  assert.equal(store.get(4).recordedSensorOffset, undefined);
+  assert.equal(store.get(1).zeroDeg, -45.26);
 });
 
 test("電流上限：上限を超える RUN_CURRENT・HOLD_CURRENT の書き込みを拒否", async t => {
@@ -205,6 +240,12 @@ test("IPC 0.3：モニタアプリのクライアントで接続・テレメト�
   await waitFor(() => frames.some(f => f.nodeId === 3 && f.joint && typeof f.posDeg === "number"));
   const settings = await client.sendCommand(3, "READ_SETTINGS");
   assert.equal(settings.settings.MICROSTEP, 16);
+  assert.equal(settings.settings.VM_UV_FAST_MV, 6000);
+  assert.equal(settings.settings.VM_UV_SLOW_MS, 1000);
+  assert.equal((await client.sendCommand(3, "WRITE_SETTING", ["VM_UV_FAST_MV", 9000])).ok, false);
+  assert.equal((await client.sendCommand(3, "WRITE_SETTING", ["VM_UV_SLOW_MV", 9000])).ok, true);
+  assert.equal((await client.sendCommand(3, "WRITE_SETTING", ["VM_UV_FAST_MV", 7000])).ok, true);
+  assert.equal((await client.sendCommand(3, "WRITE_SETTING", ["VM_UV_FAST_MS", 200])).ok, true);
   assert.equal((await client.sendCommand(3, "ENABLE")).ok, true);
   assert.equal((await client.sendCommand(3, "MOVETO_DEG", [1])).error, "JOINT_NOT_CONFIGURED");
   assert.equal((await client.sendCommand(3, "JOINT_ZERO_SET")).ok, true);
